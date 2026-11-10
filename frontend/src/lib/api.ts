@@ -1,6 +1,7 @@
 import { Vehicle, FleetMetrics, BackendHealth } from "../types/fleet";
 import type { UserRole } from "./auth/rbac";
 import { API_BASE_URL } from "./apiBase";
+import { AUTH_SESSION_EXPIRED_EVENT } from "./auth/session-sync";
 
 const API_BASE = API_BASE_URL;
 
@@ -18,126 +19,164 @@ function authFetch(url: RequestInfo | URL, init?: RequestInit): Promise<Response
       ...init,
       headers,
       credentials: "include",
+      cache: "no-store",
+    }).then((response) => {
+      if (response.status === 401) {
+        window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
+      }
+      return response;
     });
   }
   return fetch(url, init);
 }
 
 const LOCAL_STORAGE_KEY = "fi360_persisted_vehicles";
+const SCOPED_VEHICLE_STORAGE_PREFIX = `${LOCAL_STORAGE_KEY}:`;
 const TYRES_STORAGE_KEY = "fi360_persisted_tyres";
 const FUEL_STORAGE_KEY = "fi360_persisted_fuel";
 
-// Default seed vehicles
-const DEFAULT_SEED_VEHICLES: Vehicle[] = [
-  {
-    _id: "veh_seed_1",
-    id: "veh_seed_1",
-    vin: "1HD1KAE11FB012345",
-    plateNumber: "KBZ-482L",
-    make: "Mercedes-Benz",
-    model: "Actros 2645",
-    year: 2023,
-    type: "truck",
-    status: "active",
-    telematicsData: {
-      odometerKm: 48250,
-      fuelLevelPercent: 78,
-      engineHours: 1240,
-      batteryVoltage: 24.2,
-      currentSpeedKmh: 68,
-      location: { latitude: -1.286389, longitude: 36.817223, address: "Mombasa Corridor, Mile 45" },
-      lastPing: new Date().toISOString(),
-    },
-  },
-  {
-    _id: "veh_seed_2",
-    id: "veh_seed_2",
-    vin: "2T2HZ4EE8KC098765",
-    plateNumber: "KDD-109X",
-    make: "Isuzu",
-    model: "FRR 90",
-    year: 2022,
-    type: "truck",
-    status: "maintenance",
-    telematicsData: {
-      odometerKm: 98120,
-      fuelLevelPercent: 32,
-      engineHours: 3410,
-      batteryVoltage: 23.4,
-      currentSpeedKmh: 0,
-      location: { latitude: -1.3197, longitude: 36.8522, address: "Central Workshop - Bay 3" },
-      lastPing: new Date().toISOString(),
-    },
-  },
-  {
-    _id: "veh_seed_3",
-    id: "veh_seed_3",
-    vin: "3FA6P0H78HR123987",
-    plateNumber: "KDA-553M",
-    make: "Toyota",
-    model: "Hilux D-4D",
-    year: 2024,
-    type: "pickup",
-    status: "critical_failure",
-    telematicsData: {
-      odometerKm: 28400,
-      fuelLevelPercent: 12,
-      engineHours: 620,
-      batteryVoltage: 11.2,
-      currentSpeedKmh: 0,
-      location: { latitude: -0.023559, longitude: 37.906193, address: "Northern Route - Checkpoint Bravo" },
-      lastPing: new Date().toISOString(),
-    },
-  },
-];
+export interface UserScopedCacheIdentity {
+  userId: string;
+  organizationId: string;
+}
 
-function getStoredVehicles(): Vehicle[] {
-  if (typeof window === "undefined") return DEFAULT_SEED_VEHICLES;
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(DEFAULT_SEED_VEHICLES));
-      return DEFAULT_SEED_VEHICLES;
+interface VehicleCacheContext {
+  identity: UserScopedCacheIdentity;
+  generation: number;
+  controller: AbortController;
+}
+
+let cacheIdentity: UserScopedCacheIdentity | null = null;
+let cacheGeneration = 0;
+const pendingScopedRequests = new Set<AbortController>();
+
+function sameCacheIdentity(
+  left: UserScopedCacheIdentity | null,
+  right: UserScopedCacheIdentity | null
+): boolean {
+  return left?.userId === right?.userId &&
+    left?.organizationId === right?.organizationId;
+}
+
+function invalidateScopedRequests(): void {
+  cacheGeneration += 1;
+  for (const controller of pendingScopedRequests) controller.abort();
+  pendingScopedRequests.clear();
+}
+
+function clearPersistedUserData(): void {
+  if (typeof window === "undefined") return;
+  const keys = [
+    LOCAL_STORAGE_KEY,
+    TYRES_STORAGE_KEY,
+    FUEL_STORAGE_KEY,
+    "fi360_persisted_team_members",
+    "fi360_persisted_audit_logs",
+    "fi360_auth_user",
+  ];
+  for (const key of keys) window.localStorage.removeItem(key);
+  const scopedPrefixes = [
+    SCOPED_VEHICLE_STORAGE_PREFIX,
+    `${TYRES_STORAGE_KEY}:`,
+    `${FUEL_STORAGE_KEY}:`,
+  ];
+  for (const key of Object.keys(window.localStorage)) {
+    if (scopedPrefixes.some((prefix) => key.startsWith(prefix))) {
+      window.localStorage.removeItem(key);
     }
-    return JSON.parse(raw);
-  } catch {
-    return DEFAULT_SEED_VEHICLES;
   }
 }
 
-function saveStoredVehicles(vehicles: Vehicle[]) {
-  if (typeof window !== "undefined") {
+export function clearUserScopedDataCache(): void {
+  invalidateScopedRequests();
+  cacheIdentity = null;
+  clearPersistedUserData();
+}
+
+export function setUserScopedDataCacheIdentity(identity: UserScopedCacheIdentity | null): void {
+  const nextIdentity = identity?.userId && identity.organizationId ? identity : null;
+  if (sameCacheIdentity(cacheIdentity, nextIdentity)) return;
+  invalidateScopedRequests();
+  clearPersistedUserData();
+  cacheIdentity = nextIdentity;
+}
+
+function createVehicleCacheContext(): VehicleCacheContext {
+  if (!cacheIdentity) {
+    throw new ApiRequestError("A verified user session is required to make this request.", 401);
+  }
+  const controller = new AbortController();
+  pendingScopedRequests.add(controller);
+  return {
+    identity: { ...cacheIdentity },
+    generation: cacheGeneration,
+    controller,
+  };
+}
+
+function isCurrentVehicleCacheContext(context: VehicleCacheContext): boolean {
+  return context.generation === cacheGeneration &&
+    sameCacheIdentity(cacheIdentity, context.identity) &&
+    !context.controller.signal.aborted;
+}
+
+function assertCurrentVehicleCacheContext(context: VehicleCacheContext): void {
+  if (!isCurrentVehicleCacheContext(context)) {
+    throw new Error("Request was invalidated by an authentication change.");
+  }
+}
+
+function scopedStorageKey(storageKey: string, identity: UserScopedCacheIdentity): string {
+  return `${storageKey}:${encodeURIComponent(identity.organizationId)}:${encodeURIComponent(identity.userId)}`;
+}
+
+function getStoredItems<T>(storageKey: string, context: VehicleCacheContext): T[] {
+  if (!isCurrentVehicleCacheContext(context) || typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(scopedStorageKey(storageKey, context.identity));
+    if (!raw) return [];
+    const stored = JSON.parse(raw) as {
+      userId?: string;
+      organizationId?: string;
+      items?: T[];
+    };
+    if (
+      stored.userId !== context.identity.userId ||
+      stored.organizationId !== context.identity.organizationId ||
+      !Array.isArray(stored.items) ||
+      !isCurrentVehicleCacheContext(context)
+    ) return [];
+    return stored.items;
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredItems<T>(storageKey: string, items: T[], context: VehicleCacheContext): void {
+  if (isCurrentVehicleCacheContext(context) && typeof window !== "undefined") {
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(vehicles));
+      window.localStorage.setItem(scopedStorageKey(storageKey, context.identity), JSON.stringify({
+        userId: context.identity.userId,
+        organizationId: context.identity.organizationId,
+        items,
+      }));
     } catch (e) {
       console.error("Failed to persist vehicles to localStorage", e);
     }
   }
 }
 
-// Generic Storage Helper
-function getLocalItem<T>(key: string, fallback: T[]): T[] {
-  if (typeof window === "undefined") return fallback;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) {
-      localStorage.setItem(key, JSON.stringify(fallback));
-      return fallback;
-    }
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
+function getStoredVehicles(context: VehicleCacheContext): Vehicle[] {
+  return getStoredItems<Vehicle>(SCOPED_VEHICLE_STORAGE_PREFIX.slice(0, -1), context);
 }
 
-function setLocalItem<T>(key: string, items: T[]) {
-  if (typeof window !== "undefined") {
-    try {
-      localStorage.setItem(key, JSON.stringify(items));
-    } catch (e) {
-      console.error(`Failed to persist to localStorage [${key}]`, e);
-    }
-  }
+function saveStoredVehicles(vehicles: Vehicle[], context: VehicleCacheContext): void {
+  saveStoredItems(SCOPED_VEHICLE_STORAGE_PREFIX.slice(0, -1), vehicles, context);
+}
+
+function isNetworkFailure(error: unknown): boolean {
+  return error instanceof TypeError ||
+    (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name));
 }
 
 // ==================== HEALTH & METRICS ====================
@@ -201,71 +240,112 @@ export async function fetchAIPrediction(telematicsData: any): Promise<{ data: an
 // ==================== VEHICLES (CORE PHASE 1) ====================
 
 export async function fetchVehicles(): Promise<{ data: Vehicle[]; isFallback: boolean }> {
+  const context = createVehicleCacheContext();
   try {
-    const res = await authFetch(`${API_BASE!}/api/vehicles`, { cache: "no-store", signal: AbortSignal.timeout(6000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await authFetch(`${API_BASE!}/api/vehicles`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(6000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to load vehicles: HTTP ${res.status}`, res.status);
     const json = await res.json();
+    assertCurrentVehicleCacheContext(context);
     const list: Vehicle[] = json.data || [];
-    saveStoredVehicles(list);
+    saveStoredVehicles(list, context);
     return { data: list, isFallback: false };
-  } catch {
-    const local = getStoredVehicles();
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && [401, 403].includes(error.status)) {
+      throw error;
+    }
+    const local = getStoredVehicles(context);
+    if (!local.length && error instanceof ApiRequestError) throw error;
     return { data: local, isFallback: true };
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
 }
 
 export async function fetchWorkshopVehicles(): Promise<Vehicle[]> {
-  const res = await authFetch(`${API_BASE!}/api/vehicles`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(10000),
-  });
-  let json: { success?: boolean; message?: string; data?: Vehicle[] } | null = null;
+  const context = createVehicleCacheContext();
   try {
-    json = await res.json();
-  } catch {
-    json = null;
+    const res = await authFetch(`${API_BASE!}/api/vehicles`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(10000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    let json: { success?: boolean; message?: string; data?: Vehicle[] } | null = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) {
+      throw new ApiRequestError(
+        json?.message || `Failed to load vehicles: HTTP ${res.status}`,
+        res.status
+      );
+    }
+    if (!Array.isArray(json?.data)) {
+      throw new ApiRequestError("The vehicle response was invalid.", 502);
+    }
+    return json.data;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
-  if (!res.ok || !Array.isArray(json?.data)) {
-    throw new ApiRequestError(json?.message || `Failed to load vehicles: HTTP ${res.status}`, res.status);
-  }
-  return json.data;
 }
 
 export async function fetchVehicleById(id: string): Promise<Vehicle | null> {
+  const context = createVehicleCacheContext();
   try {
-    const res = await authFetch(`${API_BASE!}/api/vehicles/${id}`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await authFetch(`${API_BASE!}/api/vehicles/${id}`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to load vehicle: HTTP ${res.status}`, res.status);
     const json = await res.json();
+    assertCurrentVehicleCacheContext(context);
     return json.data;
-  } catch {
-    const list = getStoredVehicles();
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && [401, 403].includes(error.status)) throw error;
+    const list = getStoredVehicles(context);
     return list.find((v) => (v._id || v.id) === id) || null;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
 }
 
 export async function createVehicle(payload: Partial<Vehicle>): Promise<Vehicle> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE!}/api/vehicles`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(6000)]),
     });
+    assertCurrentVehicleCacheContext(context);
     if (res.ok) {
       const json = await res.json();
+      assertCurrentVehicleCacheContext(context);
       const created = json.data;
-      const current = getStoredVehicles();
+      const current = getStoredVehicles(context);
       const filtered = current.filter((v) => (v._id || v.id) !== (created._id || created.id));
-      saveStoredVehicles([created, ...filtered]);
+      saveStoredVehicles([created, ...filtered], context);
       return created;
     } else {
       const errJson = await res.json().catch(() => null);
-      throw new Error(errJson?.message || `Failed to create vehicle: HTTP ${res.status}`);
+      throw new ApiRequestError(errJson?.message || `Failed to create vehicle: HTTP ${res.status}`, res.status);
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
+    assertCurrentVehicleCacheContext(context);
+    if (err instanceof ApiRequestError && err.status >= 400 && err.status < 500) throw err;
     // If network failure / server offline, persist to local storage
-    if (err.name === "AbortError" || err.message?.includes("fetch") || err.message?.includes("Failed to fetch") || err.message?.includes("NetworkError")) {
-      const list = getStoredVehicles();
+    if (err instanceof Error && (err.name === "AbortError" || err.message.includes("fetch") || err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))) {
+      const list = getStoredVehicles(context);
       const newId = `veh_${Date.now()}`;
       const newVeh: Vehicle = {
         _id: newId,
@@ -289,35 +369,42 @@ export async function createVehicle(payload: Partial<Vehicle>): Promise<Vehicle>
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      saveStoredVehicles([newVeh, ...list]);
+      saveStoredVehicles([newVeh, ...list], context);
       return newVeh;
     }
     throw err;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
 }
 
 export async function updateVehicle(id: string, updates: Partial<Vehicle>): Promise<Vehicle | null> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE!}/api/vehicles/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updates),
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(6000)]),
     });
+    assertCurrentVehicleCacheContext(context);
     if (res.ok) {
       const json = await res.json();
+      assertCurrentVehicleCacheContext(context);
       const updated = json.data;
-      const current = getStoredVehicles();
+      const current = getStoredVehicles(context);
       const list = current.map((v) => ((v._id || v.id) === id ? updated : v));
-      saveStoredVehicles(list);
+      saveStoredVehicles(list, context);
       return updated;
     } else {
       const errJson = await res.json().catch(() => null);
-      throw new Error(errJson?.message || `Failed to update vehicle: HTTP ${res.status}`);
+      throw new ApiRequestError(errJson?.message || `Failed to update vehicle: HTTP ${res.status}`, res.status);
     }
-  } catch (err: any) {
-    if (err.name === "AbortError" || err.message?.includes("fetch") || err.message?.includes("Failed to fetch") || err.message?.includes("NetworkError")) {
-      const list = getStoredVehicles();
+  } catch (err: unknown) {
+    assertCurrentVehicleCacheContext(context);
+    if (err instanceof ApiRequestError && err.status >= 400 && err.status < 500) throw err;
+    if (err instanceof Error && (err.name === "AbortError" || err.message.includes("fetch") || err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))) {
+      const list = getStoredVehicles(context);
       const idx = list.findIndex((v) => (v._id || v.id) === id);
       if (idx === -1) return null;
       const current = list[idx];
@@ -331,46 +418,63 @@ export async function updateVehicle(id: string, updates: Partial<Vehicle>): Prom
         updatedAt: new Date().toISOString(),
       };
       list[idx] = merged;
-      saveStoredVehicles(list);
+      saveStoredVehicles(list, context);
       return merged;
     }
     throw err;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
 }
 
 export async function deleteVehicle(id: string): Promise<boolean> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE!}/api/vehicles/${id}`, {
       method: "DELETE",
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(6000)]),
     });
+    assertCurrentVehicleCacheContext(context);
     if (res.ok) {
-      const list = getStoredVehicles();
-      saveStoredVehicles(list.filter((v) => (v._id || v.id) !== id));
+      const list = getStoredVehicles(context);
+      saveStoredVehicles(list.filter((v) => (v._id || v.id) !== id), context);
       return true;
     } else {
       const errJson = await res.json().catch(() => null);
-      throw new Error(errJson?.message || `Failed to delete vehicle: HTTP ${res.status}`);
+      throw new ApiRequestError(errJson?.message || `Failed to delete vehicle: HTTP ${res.status}`, res.status);
     }
-  } catch (err: any) {
-    if (err.name === "AbortError" || err.message?.includes("fetch") || err.message?.includes("Failed to fetch") || err.message?.includes("NetworkError")) {
-      const list = getStoredVehicles();
+  } catch (err: unknown) {
+    assertCurrentVehicleCacheContext(context);
+    if (err instanceof ApiRequestError && err.status >= 400 && err.status < 500) throw err;
+    if (err instanceof Error && (err.name === "AbortError" || err.message.includes("fetch") || err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))) {
+      const list = getStoredVehicles(context);
       const filtered = list.filter((v) => (v._id || v.id) !== id);
-      saveStoredVehicles(filtered);
+      saveStoredVehicles(filtered, context);
       return true;
     }
     throw err;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
 }
 
 export async function fetchVehicleMetrics(): Promise<{ data: FleetMetrics; isFallback: boolean }> {
+  const context = createVehicleCacheContext();
   try {
-    const res = await authFetch(`${API_BASE!}/api/vehicles/metrics`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await authFetch(`${API_BASE!}/api/vehicles/metrics`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to load vehicle metrics: HTTP ${res.status}`, res.status);
     const json = await res.json();
+    assertCurrentVehicleCacheContext(context);
     return { data: json.data, isFallback: false };
-  } catch {
-    const list = getStoredVehicles();
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && [401, 403].includes(error.status)) throw error;
+    const list = getStoredVehicles(context);
+    if (!list.length && error instanceof ApiRequestError) throw error;
     const metrics = list.reduce(
       (acc, v) => {
         if (v.status === "active") acc.active++;
@@ -383,6 +487,8 @@ export async function fetchVehicleMetrics(): Promise<{ data: FleetMetrics; isFal
       { active: 0, maintenance: 0, critical_failure: 0, inactive: 0, total: 0 }
     );
     return { data: metrics, isFallback: true };
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
 }
 
@@ -402,81 +508,121 @@ export interface TyreItem {
 }
 
 export async function fetchTyres(): Promise<TyreItem[]> {
+  const context = createVehicleCacheContext();
   try {
-    const res = await authFetch(`${API_BASE}/api/tyres`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-    if (res.ok) {
-      const json = await res.json();
-      setLocalItem(TYRES_STORAGE_KEY, json.data);
-      return json.data;
+    const res = await authFetch(`${API_BASE}/api/tyres`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    if (res.status === 401 || res.status === 403) {
+      throw new ApiRequestError(`Failed to load tyres: HTTP ${res.status}`, res.status);
     }
-  } catch {}
-  return getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
+    if (!res.ok) throw new ApiRequestError(`Failed to load tyres: HTTP ${res.status}`, res.status);
+    const json = await res.json() as { data?: TyreItem[] };
+    assertCurrentVehicleCacheContext(context);
+    if (!Array.isArray(json.data)) throw new ApiRequestError("The tyre response was invalid.", res.status);
+    saveStoredItems(TYRES_STORAGE_KEY, json.data, context);
+    return json.data;
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && error.status < 500) throw error;
+    if (!isNetworkFailure(error) && !(error instanceof ApiRequestError && error.status >= 500)) throw error;
+    return getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+  } finally {
+    pendingScopedRequests.delete(context.controller);
+  }
 }
 
 export async function createTyre(payload: TyreItem): Promise<TyreItem> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE}/api/tyres`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
     });
-    if (res.ok) {
-      const json = await res.json();
-      const list = getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
-      setLocalItem(TYRES_STORAGE_KEY, [json.data, ...list]);
-      return json.data;
-    }
-  } catch {}
-
-  const newItem: TyreItem = { ...payload, id: `tyre_${Date.now()}`, _id: `tyre_${Date.now()}` };
-  const list = getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
-  setLocalItem(TYRES_STORAGE_KEY, [newItem, ...list]);
-  return newItem;
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to create tyre: HTTP ${res.status}`, res.status);
+    const json = await res.json() as { data: TyreItem };
+    assertCurrentVehicleCacheContext(context);
+    const list = getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+    saveStoredItems(TYRES_STORAGE_KEY, [json.data, ...list], context);
+    return json.data;
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && error.status < 500) throw error;
+    if (!isNetworkFailure(error) && !(error instanceof ApiRequestError && error.status >= 500)) throw error;
+    const newItem: TyreItem = { ...payload, id: `tyre_${Date.now()}`, _id: `tyre_${Date.now()}` };
+    const list = getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+    saveStoredItems(TYRES_STORAGE_KEY, [newItem, ...list], context);
+    return newItem;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
+  }
 }
 
 export async function updateTyre(id: string, updates: Partial<TyreItem>): Promise<TyreItem | null> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE}/api/tyres/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updates),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
     });
-    if (res.ok) {
-      const json = await res.json();
-      const list = getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
-      const updated = list.map((t) => ((t._id || t.id) === id ? json.data : t));
-      setLocalItem(TYRES_STORAGE_KEY, updated);
-      return json.data;
-    }
-  } catch {}
-
-  const list = getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
-  const idx = list.findIndex((t) => (t._id || t.id) === id);
-  if (idx === -1) return null;
-  const merged = { ...list[idx], ...updates };
-  list[idx] = merged;
-  setLocalItem(TYRES_STORAGE_KEY, list);
-  return merged;
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to update tyre: HTTP ${res.status}`, res.status);
+    const json = await res.json() as { data: TyreItem };
+    assertCurrentVehicleCacheContext(context);
+    const list = getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+    saveStoredItems(TYRES_STORAGE_KEY, list.map((tyre) =>
+      (tyre._id || tyre.id) === id ? json.data : tyre
+    ), context);
+    return json.data;
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && error.status < 500) throw error;
+    if (!isNetworkFailure(error) && !(error instanceof ApiRequestError && error.status >= 500)) throw error;
+    const list = getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+    const index = list.findIndex((tyre) => (tyre._id || tyre.id) === id);
+    if (index === -1) return null;
+    const merged = { ...list[index], ...updates };
+    list[index] = merged;
+    saveStoredItems(TYRES_STORAGE_KEY, list, context);
+    return merged;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
+  }
 }
 
 export async function deleteTyre(id: string): Promise<boolean> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE}/api/tyres/${id}`, {
       method: "DELETE",
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
     });
-    if (res.ok) {
-      const list = getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
-      setLocalItem(TYRES_STORAGE_KEY, list.filter((t) => (t._id || t.id) !== id));
-      return true;
-    }
-  } catch {}
-
-  const list = getLocalItem<TyreItem>(TYRES_STORAGE_KEY, []);
-  setLocalItem(TYRES_STORAGE_KEY, list.filter((t) => (t._id || t.id) !== id));
-  return true;
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to delete tyre: HTTP ${res.status}`, res.status);
+    const list = getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+    saveStoredItems(TYRES_STORAGE_KEY, list.filter((tyre) =>
+      (tyre._id || tyre.id) !== id
+    ), context);
+    return true;
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && error.status < 500) throw error;
+    if (!isNetworkFailure(error) && !(error instanceof ApiRequestError && error.status >= 500)) throw error;
+    const list = getStoredItems<TyreItem>(TYRES_STORAGE_KEY, context);
+    saveStoredItems(TYRES_STORAGE_KEY, list.filter((tyre) =>
+      (tyre._id || tyre.id) !== id
+    ), context);
+    return true;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
+  }
 }
 
 // ==================== FUEL MODULE ====================
@@ -494,37 +640,59 @@ export interface FuelItem {
 }
 
 export async function fetchFuelLogs(): Promise<FuelItem[]> {
+  const context = createVehicleCacheContext();
   try {
-    const res = await authFetch(`${API_BASE!}/api/fuel`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-    if (res.ok) {
-      const json = await res.json();
-      setLocalItem(FUEL_STORAGE_KEY, json.data);
-      return json.data;
+    const res = await authFetch(`${API_BASE!}/api/fuel`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    if (res.status === 401 || res.status === 403) {
+      throw new ApiRequestError(`Failed to load fuel logs: HTTP ${res.status}`, res.status);
     }
-  } catch {}
-  return getLocalItem<FuelItem>(FUEL_STORAGE_KEY, []);
+    if (!res.ok) throw new ApiRequestError(`Failed to load fuel logs: HTTP ${res.status}`, res.status);
+    const json = await res.json() as { data?: FuelItem[] };
+    assertCurrentVehicleCacheContext(context);
+    if (!Array.isArray(json.data)) throw new ApiRequestError("The fuel response was invalid.", res.status);
+    saveStoredItems(FUEL_STORAGE_KEY, json.data, context);
+    return json.data;
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && error.status < 500) throw error;
+    if (!isNetworkFailure(error) && !(error instanceof ApiRequestError && error.status >= 500)) throw error;
+    return getStoredItems<FuelItem>(FUEL_STORAGE_KEY, context);
+  } finally {
+    pendingScopedRequests.delete(context.controller);
+  }
 }
 
 export async function createFuelLog(payload: FuelItem): Promise<FuelItem> {
+  const context = createVehicleCacheContext();
   try {
     const res = await authFetch(`${API_BASE}/api/fuel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(5000)]),
     });
-    if (res.ok) {
-      const json = await res.json();
-      const list = getLocalItem<FuelItem>(FUEL_STORAGE_KEY, []);
-      setLocalItem(FUEL_STORAGE_KEY, [json.data, ...list]);
-      return json.data;
-    }
-  } catch {}
-
-  const newItem: FuelItem = { ...payload, id: `f_${Date.now()}`, _id: `f_${Date.now()}` };
-  const list = getLocalItem<FuelItem>(FUEL_STORAGE_KEY, []);
-  setLocalItem(FUEL_STORAGE_KEY, [newItem, ...list]);
-  return newItem;
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok) throw new ApiRequestError(`Failed to create fuel log: HTTP ${res.status}`, res.status);
+    const json = await res.json() as { data: FuelItem };
+    assertCurrentVehicleCacheContext(context);
+    const list = getStoredItems<FuelItem>(FUEL_STORAGE_KEY, context);
+    saveStoredItems(FUEL_STORAGE_KEY, [json.data, ...list], context);
+    return json.data;
+  } catch (error) {
+    assertCurrentVehicleCacheContext(context);
+    if (error instanceof ApiRequestError && error.status < 500) throw error;
+    if (!isNetworkFailure(error) && !(error instanceof ApiRequestError && error.status >= 500)) throw error;
+    const newItem: FuelItem = { ...payload, id: `f_${Date.now()}`, _id: `f_${Date.now()}` };
+    const list = getStoredItems<FuelItem>(FUEL_STORAGE_KEY, context);
+    saveStoredItems(FUEL_STORAGE_KEY, [newItem, ...list], context);
+    return newItem;
+  } finally {
+    pendingScopedRequests.delete(context.controller);
+  }
 }
 
 // ==================== WORKSHOP / MAINTENANCE MODULE ====================
@@ -545,17 +713,27 @@ export interface WorkOrderItem {
 }
 
 export async function fetchWorkOrders(): Promise<WorkOrderItem[]> {
-  const res = await authFetch(`${API_BASE!}/api/maintenance`, { cache: "no-store", signal: AbortSignal.timeout(10000) });
-  let json: { success?: boolean; message?: string; data?: WorkOrderItem[] } | null = null;
+  const context = createVehicleCacheContext();
   try {
-    json = await res.json();
-  } catch {
-    json = null;
+    const res = await authFetch(`${API_BASE!}/api/maintenance`, {
+      cache: "no-store",
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(10000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    let json: { success?: boolean; message?: string; data?: WorkOrderItem[] } | null = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok || !Array.isArray(json?.data)) {
+      throw new ApiRequestError(json?.message || `Failed to load work orders: HTTP ${res.status}`, res.status);
+    }
+    return json.data.map((order) => ({ ...order, id: order._id }));
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
-  if (!res.ok || !Array.isArray(json?.data)) {
-    throw new ApiRequestError(json?.message || `Failed to load work orders: HTTP ${res.status}`, res.status);
-  }
-  return json.data.map((order) => ({ ...order, id: order._id }));
 }
 
 export type CreateWorkOrderInput = Omit<WorkOrderItem, "id" | "_id" | "vehiclePlate" | "costRecorded"> & {
@@ -563,41 +741,55 @@ export type CreateWorkOrderInput = Omit<WorkOrderItem, "id" | "_id" | "vehiclePl
 };
 
 export async function createWorkOrder(payload: CreateWorkOrderInput): Promise<WorkOrderItem> {
-  const res = await authFetch(`${API_BASE!}/api/maintenance`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(10000),
-  });
-  let json: { success?: boolean; message?: string; data?: WorkOrderItem } | null = null;
+  const context = createVehicleCacheContext();
   try {
-    json = await res.json();
-  } catch {
-    json = null;
+    const res = await authFetch(`${API_BASE!}/api/maintenance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(10000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    let json: { success?: boolean; message?: string; data?: WorkOrderItem } | null = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok || !json?.data) {
+      throw new ApiRequestError(json?.message || `Failed to create work order: HTTP ${res.status}`, res.status);
+    }
+    return { ...json.data, id: json.data._id };
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
-  if (!res.ok || !json?.data) {
-    throw new ApiRequestError(json?.message || `Failed to create work order: HTTP ${res.status}`, res.status);
-  }
-  return { ...json.data, id: json.data._id };
 }
 
 export async function updateWorkOrderStatus(id: string, status: "scheduled" | "in_progress" | "completed"): Promise<WorkOrderItem> {
-  const res = await authFetch(`${API_BASE!}/api/maintenance/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status }),
-    signal: AbortSignal.timeout(10000),
-  });
-  let json: { success?: boolean; message?: string; data?: WorkOrderItem } | null = null;
+  const context = createVehicleCacheContext();
   try {
-    json = await res.json();
-  } catch {
-    json = null;
+    const res = await authFetch(`${API_BASE!}/api/maintenance/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+      signal: AbortSignal.any([context.controller.signal, AbortSignal.timeout(10000)]),
+    });
+    assertCurrentVehicleCacheContext(context);
+    let json: { success?: boolean; message?: string; data?: WorkOrderItem } | null = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    assertCurrentVehicleCacheContext(context);
+    if (!res.ok || !json?.data) {
+      throw new ApiRequestError(json?.message || `Failed to update work order: HTTP ${res.status}`, res.status);
+    }
+    return { ...json.data, id: json.data._id };
+  } finally {
+    pendingScopedRequests.delete(context.controller);
   }
-  if (!res.ok || !json?.data) {
-    throw new ApiRequestError(json?.message || `Failed to update work order: HTTP ${res.status}`, res.status);
-  }
-  return { ...json.data, id: json.data._id };
 }
 
 // ==================== INSPECTIONS (eDVIR) MODULE ====================
@@ -663,12 +855,22 @@ export interface InspectionChecklistItem {
   critical: boolean;
 }
 
-export async function fetchDriverInspectionChecklist(): Promise<InspectionChecklistItem[]> {
-  return requestDriverPortal<InspectionChecklistItem[]>("/drivers/me/inspections/checklist");
+export interface DriverInspectionChecklist {
+  authenticatedUserId: string;
+  checklist: InspectionChecklistItem[];
 }
 
-export async function fetchDriverInspections(): Promise<InspectionItem[]> {
-  return requestDriverPortal<InspectionItem[]>("/drivers/me/inspections");
+export interface DriverInspectionHistory {
+  authenticatedUserId: string;
+  inspections: InspectionItem[];
+}
+
+export async function fetchDriverInspectionChecklist(signal?: AbortSignal): Promise<DriverInspectionChecklist> {
+  return requestDriverPortal<DriverInspectionChecklist>("/drivers/me/inspections/checklist", { signal });
+}
+
+export async function fetchDriverInspections(signal?: AbortSignal): Promise<DriverInspectionHistory> {
+  return requestDriverPortal<DriverInspectionHistory>("/drivers/me/inspections", { signal });
 }
 
 export async function reviewInspection(
@@ -764,6 +966,7 @@ export interface DriverItem {
 }
 
 export interface DriverPortalProfile {
+  authenticatedUserId: string;
   driver: {
     fullName: string;
     licenseNumber: string;
@@ -810,8 +1013,8 @@ async function requestDriverPortal<T>(path: string, init?: RequestInit): Promise
   return payload.data;
 }
 
-export async function fetchDriverPortalProfile(): Promise<DriverPortalProfile> {
-  return requestDriverPortal<DriverPortalProfile>("/drivers/me");
+export async function fetchDriverPortalProfile(signal?: AbortSignal): Promise<DriverPortalProfile> {
+  return requestDriverPortal<DriverPortalProfile>("/drivers/me", { signal });
 }
 
 export async function fetchUnlinkedDriverAccounts(): Promise<DriverAccountOption[]> {
@@ -823,6 +1026,7 @@ export async function submitDriverInspection(input: {
   odometerKm: number;
   clientSubmissionId: string;
   driverAttested: true;
+  signal?: AbortSignal;
   checklist: Array<{
     itemId: string;
     result: "pass" | "fail";
@@ -830,9 +1034,11 @@ export async function submitDriverInspection(input: {
     severity?: "minor" | "major";
   }>;
 }): Promise<InspectionItem> {
+  const { signal, ...body } = input;
   return requestDriverPortal<InspectionItem>("/drivers/me/inspections", {
     method: "POST",
-    body: JSON.stringify(input),
+    body: JSON.stringify(body),
+    signal,
   });
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/AuthContext";
 import {
   DriverPortalProfile,
+  ApiRequestError,
   fetchDriverInspectionChecklist,
   fetchDriverInspections,
   fetchDriverPortalProfile,
@@ -32,8 +33,9 @@ const fieldClass =
   "rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100";
 
 export default function DriverPortalPage() {
-  const { user } = useAuth();
+  const { user, isLoading: authLoading, refreshSession } = useAuth();
   const [profile, setProfile] = useState<DriverPortalProfile | null>(null);
+  const [profileOwnerId, setProfileOwnerId] = useState<string | null>(null);
   const [checklist, setChecklist] = useState<InspectionChecklistItem[]>([]);
   const [inspections, setInspections] = useState<InspectionItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,33 +46,90 @@ export default function DriverPortalPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submissionId, setSubmissionId] = useState("");
   const [driverAttested, setDriverAttested] = useState(false);
+  const requestSequenceRef = useRef(0);
+  const requestControllerRef = useRef<AbortController | null>(null);
+  const profileOwnerIdRef = useRef<string | null>(null);
 
-  const loadPortal = useCallback(async () => {
+  const loadPortal = useCallback(async (accountId: string) => {
+    requestSequenceRef.current += 1;
+    const requestSequence = requestSequenceRef.current;
+    requestControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
+    profileOwnerIdRef.current = null;
+    setProfileOwnerId(null);
+    setProfile(null);
+    setChecklist([]);
+    setInspections([]);
+    setAnswers({});
+    setDriverAttested(false);
+    setSubmissionId("");
     setLoading(true);
     setLoadError("");
     try {
-      const nextProfile = await fetchDriverPortalProfile();
-      setProfile(nextProfile);
-      const historyPromise = fetchDriverInspections();
+      const nextProfile = await fetchDriverPortalProfile(controller.signal);
+      if (requestSequence !== requestSequenceRef.current) return;
+      if (nextProfile.authenticatedUserId !== accountId) {
+        await refreshSession();
+        return;
+      }
+
+      const historyPromise = fetchDriverInspections(controller.signal);
       if (nextProfile.vehicle) {
-        const [nextChecklist, history] = await Promise.all([fetchDriverInspectionChecklist(), historyPromise]);
-        setChecklist(nextChecklist);
-        setInspections(history);
+        const [nextChecklist, history] = await Promise.all([
+          fetchDriverInspectionChecklist(controller.signal),
+          historyPromise,
+        ]);
+        if (requestSequence !== requestSequenceRef.current) return;
+        if (
+          nextChecklist.authenticatedUserId !== accountId ||
+          history.authenticatedUserId !== accountId
+        ) {
+          await refreshSession();
+          return;
+        }
+        setChecklist(nextChecklist.checklist);
+        setInspections(history.inspections);
         setOdometerKm(String(nextProfile.vehicle.odometerKm ?? ""));
       } else {
-        setInspections(await historyPromise);
+        const history = await historyPromise;
+        if (requestSequence !== requestSequenceRef.current) return;
+        if (history.authenticatedUserId !== accountId) {
+          await refreshSession();
+          return;
+        }
+        setInspections(history.inspections);
         setChecklist([]);
       }
+      if (requestSequence !== requestSequenceRef.current) return;
+      setProfile(nextProfile);
+      profileOwnerIdRef.current = accountId;
+      setProfileOwnerId(accountId);
     } catch (error) {
+      if (requestSequence !== requestSequenceRef.current || controller.signal.aborted) return;
+      if (error instanceof ApiRequestError && error.status === 401) {
+        return;
+      }
       setLoadError(error instanceof Error ? error.message : "The driver portal could not be loaded.");
     } finally {
-      setLoading(false);
+      if (requestSequence === requestSequenceRef.current) {
+        requestControllerRef.current = null;
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [refreshSession]);
 
   useEffect(() => {
-    void Promise.resolve().then(() => loadPortal());
-  }, [loadPortal]);
+    if (!user?.id) return;
+    const accountId = user.id;
+    void Promise.resolve().then(() => loadPortal(accountId));
+    return () => {
+      requestSequenceRef.current += 1;
+      requestControllerRef.current?.abort();
+      requestControllerRef.current = null;
+      profileOwnerIdRef.current = null;
+    };
+  }, [loadPortal, user?.id]);
 
   const failedItems = checklist.filter((item) => answers[item.id]?.result === "fail");
   const complete = checklist.length > 0 && checklist.every((item) => answers[item.id]);
@@ -85,6 +144,10 @@ export default function DriverPortalPage() {
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!profile?.vehicle || !complete || !descriptionsComplete || !odometerValid || !driverAttested) return;
+    const accountId = user?.id;
+    const requestSequence = requestSequenceRef.current;
+    if (!accountId || profileOwnerIdRef.current !== accountId) return;
+    const controller = new AbortController();
     setSubmitting(true);
     const requestId = submissionId || crypto.randomUUID();
     setSubmissionId(requestId);
@@ -94,6 +157,7 @@ export default function DriverPortalPage() {
         odometerKm: odometerValue,
         clientSubmissionId: requestId,
         driverAttested: true,
+        signal: controller.signal,
         checklist: checklist.map((item) => {
           const answer = answers[item.id];
           return {
@@ -108,6 +172,10 @@ export default function DriverPortalPage() {
           };
         }),
       });
+      if (
+        requestSequence !== requestSequenceRef.current ||
+        profileOwnerIdRef.current !== accountId
+      ) return;
       setSubmissionId("");
       setAnswers({});
       setDriverAttested(false);
@@ -115,16 +183,20 @@ export default function DriverPortalPage() {
         created,
         ...current.filter((record) => record._id !== created._id),
       ]);
-      await loadPortal();
+      await loadPortal(accountId);
       toast.success(`Inspection ${created.reportNumber} submitted`);
     } catch (error) {
+      if (controller.signal.aborted || requestSequence !== requestSequenceRef.current) return;
+      if (error instanceof ApiRequestError && error.status === 401) {
+        return;
+      }
       toast.error(error instanceof Error ? error.message : "Failed to submit the inspection");
     } finally {
-      setSubmitting(false);
+      if (requestSequence === requestSequenceRef.current) setSubmitting(false);
     }
   };
 
-  if (loading) {
+  if (authLoading || !user || loading || (profileOwnerId !== user.id && !loadError)) {
     return (
       <div className="flex min-h-64 items-center justify-center gap-2 text-sm text-slate-500 dark:text-slate-400">
         <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
@@ -141,7 +213,7 @@ export default function DriverPortalPage() {
           <div className="flex-1">
             <h1 className="font-bold text-slate-900 dark:text-white">Driver portal unavailable</h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{loadError}</p>
-            <button type="button" onClick={() => void loadPortal()} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">
+            <button type="button" onClick={() => user && void loadPortal(user.id)} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">
               <RotateCw className="h-3.5 w-3.5" />
               Retry
             </button>
@@ -356,7 +428,7 @@ export default function DriverPortalPage() {
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Your Inspection History</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">Only inspections submitted for your linked driver profile appear here.</p>
           </div>
-          <button type="button" onClick={() => void loadPortal()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+          <button type="button" onClick={() => user && void loadPortal(user.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
             <RotateCw className="h-3.5 w-3.5" /> Refresh
           </button>
         </div>

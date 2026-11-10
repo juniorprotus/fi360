@@ -248,6 +248,52 @@
 - [x] Kept inspection-linked work orders bound to the inspection vehicle and retained the required completed-repair verification and authorized safety-clearance workflow.
 - [x] Verified the original KBW 434N identity remains on the linked work order after the vehicle's current registration changes; foreign vehicle/work-order access is rejected.
 - [x] Verified pending estimates, explicit zero, and entered costs persist distinctly on maintenance refetch; safety remains blocked until repair completion and authorized clearance.
+
+## 2026-11-04 Cross-Tab Driver Session Isolation
+- [x] Added cross-tab authentication-change notifications with storage-event fallback and focus-based server session revalidation.
+- [x] Clear the authenticated user while revalidating and reject stale session refreshes and driver-portal responses after a shared-cookie account switch.
+- [x] Bind driver profile, checklist, vehicle, and inspection-history state to the server-verified authenticated user; clear persisted fleet, tyre, fuel, team, audit, and legacy user-profile browser data during authentication transitions.
+- [x] Set private no-store response headers on backend API responses and disable browser caching for driver-portal requests.
+- [x] Added frontend regressions for Account A-to-B changes, stale response suppression, cache clearing, logout/session expiry, and refreshed vehicle data.
+- [x] Backend `npm run lint`, `npm run build`, and `npm run test:driver-portal:memory` passed; frontend `npx tsc --noEmit`, `npm test` (5/5), focused ESLint, and `npm run build` passed; `git diff --check` passed.
+- [ ] Actual independent-browser-tab behavior and Vercel-to-Render cookie behavior remain unverified; production deployment version and production record isolation were not accessed or changed.
+
+## 2026-11-04 Isolated Playwright Browser E2E Setup
+- [x] Configured Playwright to require the installed Microsoft Edge channel (`FI360_E2E_BROWSER_CHANNEL=msedge`), use independent test contexts plus a shared-session multi-tab scenario, and retain failure screenshots/traces; disabled video to avoid the unavailable FFmpeg runtime.
+- [x] Added a guarded browser-test runner using a fresh MongoDB 7.0.14 memory server bound to loopback; validates the exact disposable database URI, rejects ambient production database/API URLs, and confirms an empty database before seeding.
+- [x] Generates temporary E2E accounts and same-/cross-organization fixtures in memory without hardcoded passwords or persisted credentials; starts local backend/frontend services and tears them down after the run.
+- [x] Prepared browser coverage for driver submissions/history, driver-to-driver isolation, manager tenant access, direct backend authorization, refresh/re-authentication, cross-tab changes, and defect-to-clearance-to-dispatch safety workflow.
+- [x] Documented browser installation and the isolated test command in `docs/testing/browser-e2e.md`.
+- [x] Confirmed Playwright discovers and runs all four scenarios in Microsoft Edge against the fresh loopback-only MongoDB memory server; all four passed.
+- [x] Verified Driver A/Driver B submission and history isolation, direct unauthorized inspection/defect rejection, manager same-organization access, foreign-organization rejection, and the defect-to-work-order-to-authorized-clearance-to-dispatch workflow (blocked before clearance, allowed afterward).
+- [x] Frontend TypeScript, focused Playwright ESLint, Playwright discovery, and `git diff --check` passed; test runner shut down its local services and isolated database.
 - [x] Isolated driver-portal/eDVIR integration and schema tests passed; backend lint/build, frontend TypeScript/build, focused workshop lint, and `git diff --check` passed.
 - [ ] Repository-wide frontend ESLint reports 19 errors and 55 warnings in existing code, including pre-existing `any` usage in `frontend/src/lib/api.ts`; focused workshop page lint passes.
 - [ ] Legacy work orders without a registration snapshot can only display the current same-organization vehicle plate; historical plate identity cannot be reconstructed. Existing zero costs are treated as unrecorded unless explicitly marked because their provenance cannot be inferred safely.
+
+## 2026-11-04 Vehicle Cache and Logout Failure Remediation
+- [x] Scoped vehicle cache ownership to the verified user and organization; invalidated pending requests on identity changes and logout, verified ownership on reads/writes, and prevented stale responses or 401/403 responses from using another account's cache.
+- [x] Made logout always expire the browser cookie after a revocation attempt; return HTTP 500/503 on revocation failure and log a generic message without token or cookie data.
+- [x] Made the frontend clear protected state immediately, verify the logout response, report server/network failure without claiming successful revocation, and display failures from the Topbar.
+- [x] Added vehicle-cache ownership/race/failure regressions and frontend logout failure/network tests; backend auth tests now cover 500/503 revocation failures and cookie expiration.
+- [x] Frontend focused tests passed (14/14); frontend TypeScript passed; backend lint and build passed; isolated MongoDB auth suite passed (35/35); isolated Microsoft Edge browser suite passed (4/4); `git diff --check` passed.
+- [ ] Focused frontend ESLint reports only the pre-existing explicit-`any` errors at `frontend/src/lib/api.ts:213`; changed frontend files otherwise pass ESLint, and `api.ts` passes with that existing rule violation suppressed.
+- [x] No production access, deployment, commit, or push was performed; pre-existing unrelated worktree changes were preserved.
+- [x] Extended the identity/generation guard to workshop vehicle loading and prevented the workshop modal from rendering results owned by a different account.
+- [x] Scoped tyre/fuel cache entries to verified user and organization; guarded reads and writes across auth changes, and rejected authorization responses rather than falling back to cached records.
+- [x] Added workshop delayed-response, tyre/fuel account-switch, authorization-failure, and missing-identity regressions; focused frontend suite passed (21/21), TypeScript passed, focused ESLint passed, and `git diff --check` passed.
+
+## 2026-11-04 Workshop Work-Order Identity Isolation
+- [x] Bound workshop work-order loads to the verified user and organization; hide prior results immediately on identity changes and reject stale responses after account or organization switches.
+- [x] Reused the shared authenticated request generation guard for work-order list, create, and status-update calls; no local or cached work-order fallback is used on authorization failures.
+- [x] Added regressions for account switching in both directions, organization changes, unmounting, refresh/loading, load errors, and HTTP 401/403 responses.
+- [x] Focused workshop, cache, and session-isolation suite passed (30/30); frontend TypeScript and focused ESLint passed; `git diff --check` passed.
+
+## 2026-11-04 Preview API and Test Discovery Hardening
+- [x] Removed the implicit production API URL fallback; explicitly validate development, test, staging, and production API origins and fail closed for missing, malformed, or mismatched deployment configuration.
+- [x] Require Preview API URL to match an explicit staging API origin and differ from the explicit production origin; production API URL must match its explicit production origin.
+- [x] Validate API configuration both during Next.js config loading/build and at frontend API module initialization; configured Vitest and the isolated browser runner to use only loopback API origins.
+- [x] Restricted Vitest discovery to `src/**/*.test.*`, retained Playwright discovery under `e2e`, and added a sequential `test:all` command with documentation.
+- [x] Added API URL resolver regressions and documented the required Vercel environment scopes.
+- [x] API URL tests passed (12/12); full frontend Vitest passed (42/42); frontend TypeScript and focused ESLint passed; Next config accepted valid staging/production origins and rejected missing or production-targeting Preview configuration; `git diff --check` passed.
+- [ ] Isolated Microsoft Edge E2E discovered all four tests, but Driver A login remained on `/login` after the API returned success; 1 test failed and 3 serial dependent tests did not run. No auth/E2E assertions were changed.

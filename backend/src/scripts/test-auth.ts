@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import http from "node:http";
 import jwt from "jsonwebtoken";
 import app from "../server";
-import { AuthService } from "../modules/auth/auth.service";
+import { AuthDatabaseUnavailableError, AuthService } from "../modules/auth/auth.service";
 import { User } from "../modules/auth/user.model";
 import { Organization } from "../modules/organization/organization.model";
 import { isDbConnected, connectDB, disconnectDB } from "../config/db";
@@ -280,6 +280,44 @@ async function runTests(): Promise<void> {
       protectedRequest.status === 200 && protectedRequest.body.success === true,
       "valid cookie accesses protected fleet API"
     );
+
+    const originalRevokeSession = AuthService.revokeSession;
+    AuthService.revokeSession = (async () => {
+      throw new Error("Simulated session-store failure.");
+    }) as typeof AuthService.revokeSession;
+    try {
+      const failedLogout = await request("POST", "/api/auth/logout", undefined, {
+        Cookie: registrationCookie,
+      });
+      check(
+        failedLogout.status === 500 &&
+          failedLogout.body.success === false &&
+          cookieFromHeader(failedLogout.headers["set-cookie"]) === "fi360_token=",
+        "logout reports revocation failure and still expires the browser cookie"
+      );
+      const failedLogoutSession = await request("GET", "/api/auth/me", undefined, {
+        Cookie: registrationCookie,
+      });
+      check(
+        failedLogoutSession.status === 200,
+        "logout does not claim revocation when session revocation fails"
+      );
+
+      AuthService.revokeSession = (async () => {
+        throw new AuthDatabaseUnavailableError();
+      }) as typeof AuthService.revokeSession;
+      const unavailableLogout = await request("POST", "/api/auth/logout", undefined, {
+        Cookie: registrationCookie,
+      });
+      check(
+        unavailableLogout.status === 503 &&
+          unavailableLogout.body.success === false &&
+          cookieFromHeader(unavailableLogout.headers["set-cookie"]) === "fi360_token=",
+        "database revocation failure returns 503 and still expires the browser cookie"
+      );
+    } finally {
+      AuthService.revokeSession = originalRevokeSession;
+    }
 
     const health = await request("GET", "/api/health");
     check(health.status === 200 && health.body.status === "ok", "health endpoint responds successfully");

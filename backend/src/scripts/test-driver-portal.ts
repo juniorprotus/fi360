@@ -20,6 +20,7 @@ const PASSWORD = "DriverPortalTestPassword123!";
 interface ResponseData {
   status: number;
   body: Record<string, any>;
+  headers: Headers;
 }
 
 async function request(
@@ -40,7 +41,11 @@ async function request(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(10_000),
   });
-  return { status: response.status, body: await response.json() as Record<string, any> };
+  return {
+    status: response.status,
+    body: await response.json() as Record<string, any>,
+    headers: response.headers,
+  };
 }
 
 function assertPass(condition: boolean, description: string): void {
@@ -279,10 +284,12 @@ async function run(): Promise<void> {
     );
     assertPass(
       driverAResponse.status === 200 &&
+        driverAResponse.body.data.authenticatedUserId === driverAUser._id.toString() &&
         driverAResponse.body.data.driver.fullName === driverA.fullName &&
         driverAResponse.body.data.vehicle.plateNumber === vehicleA.plateNumber &&
-        !JSON.stringify(driverAResponse.body).includes(vehicleB.plateNumber),
-      "driver receives only their database-linked driver record and assigned vehicle; supplied IDs are ignored"
+        !JSON.stringify(driverAResponse.body).includes(vehicleB.plateNumber) &&
+        driverAResponse.headers.get("cache-control")?.includes("no-store") === true,
+      "driver profile and assigned vehicle come from the authenticated account and are not cacheable"
     );
 
     const driverBResponse = await request(baseUrl, "GET", "/api/drivers/me", driverBCookie);
@@ -325,7 +332,7 @@ async function run(): Promise<void> {
 
     const checklistResponse = await request(baseUrl, "GET", "/api/drivers/me/inspections/checklist", driverACookie);
     const truckChecklist = getChecklistForVehicle("truck");
-    const checklistItems = checklistResponse.body.data as Array<{ id: string; critical: boolean }>;
+    const checklistItems = checklistResponse.body.data.checklist as Array<{ id: string; critical: boolean }>;
     const validSubmission = {
       type: "pre_trip",
       odometerKm: 48300,
@@ -352,6 +359,7 @@ async function run(): Promise<void> {
     });
     assertPass(
       checklistResponse.status === 200 &&
+        checklistResponse.body.data.authenticatedUserId === driverAUser._id.toString() &&
         checklistItems.length === truckChecklist.length &&
         incompleteSubmission.status === 400 &&
         undescribedFailure.status === 400 &&
@@ -420,8 +428,11 @@ async function run(): Promise<void> {
         persistedInspection?.driverAttested === true &&
         persistedInspection?.attestedBy?.toString() === driverAUser._id.toString() &&
         persistedInspection?.checklist.length === truckChecklist.length &&
-        driverAHistory.body.data.some((record: { _id: string }) => record._id === persistedInspection?._id.toString()) &&
-        !driverBHistory.body.data.some((record: { _id: string }) => record._id === persistedInspection?._id.toString()) &&
+        driverAHistory.body.data.authenticatedUserId === driverAUser._id.toString() &&
+        driverAHistory.body.data.inspections.some((record: { _id: string }) => record._id === persistedInspection?._id.toString()) &&
+        driverAHistory.headers.get("cache-control")?.includes("no-store") &&
+        driverBHistory.body.data.authenticatedUserId === driverBUser._id.toString() &&
+        !driverBHistory.body.data.inspections.some((record: { _id: string }) => record._id === persistedInspection?._id.toString()) &&
         updatedOdometerVehicle?.telematicsData.odometerKm === 48300 &&
         reassignmentBeforeReplay.status === 200 &&
         replayAfterReassignment.status === 200 &&
@@ -584,6 +595,22 @@ async function run(): Promise<void> {
     );
 
     const criticalDefect = criticalResponse.body.data.defects[0] as { _id: string };
+    const directInspectionRead = await request(
+      baseUrl,
+      "GET",
+      `/api/inspections/${criticalResponse.body.data._id}`,
+      driverBCookie
+    );
+    const directDefectRead = await request(
+      baseUrl,
+      "GET",
+      `/api/inspections/${criticalResponse.body.data._id}/defects/${criticalDefect._id}`,
+      driverBCookie
+    );
+    assertPass(
+      directInspectionRead.status === 404 && directDefectRead.status === 404,
+      "no individual inspection or defect read route exposes another driver's records"
+    );
     await Vehicle.updateOne({ _id: vehicleA._id }, { $set: { plateNumber: "KBW 999N" } });
     vehicleA.plateNumber = "KBW 999N";
     const managerReviewDenied = await request(
@@ -784,6 +811,40 @@ async function run(): Promise<void> {
       status: "active",
       organizationId: otherOrganization.user.organizationId,
     });
+    const foreignDriverRecord = await Driver.create({
+      fullName: foreignDriver.name,
+      licenseNumber: `DL-PORTAL-FOREIGN-${Date.now()}`,
+      licenseClass: "Class A",
+      licenseExpiry: "2027-12-31",
+      phone: "+254700000099",
+      status: "active",
+      performanceScore: 80,
+      assignedVehicleId: foreignVehicle._id,
+      linkedUserId: foreignDriver._id,
+      organizationId: otherOrganization.user.organizationId,
+    });
+    const foreignDriverHistory = await request(
+      baseUrl,
+      "GET",
+      "/api/drivers/me/inspections",
+      await createSession(foreignDriver)
+    );
+    const foreignDriverProfile = await request(
+      baseUrl,
+      "GET",
+      "/api/drivers/me",
+      await createSession(foreignDriver)
+    );
+    assertPass(
+      foreignDriverHistory.status === 200 &&
+        foreignDriverHistory.body.data.authenticatedUserId === foreignDriver._id.toString() &&
+        foreignDriverHistory.body.data.inspections.length === 0 &&
+        foreignDriverProfile.body.data.authenticatedUserId === foreignDriver._id.toString() &&
+        foreignDriverProfile.body.data.vehicle.plateNumber === foreignVehicle.plateNumber &&
+        !JSON.stringify(foreignDriverProfile.body).includes(vehicleA.plateNumber) &&
+        foreignDriverRecord.organizationId?.toString() === otherOrganization.user.organizationId,
+      "cross-organization driver profile and history return only the authenticated driver's records and assigned vehicle"
+    );
     const foreignVehicleWorkOrder = await request(baseUrl, "POST", "/api/maintenance", managerCookie, {
       vehicleId: foreignVehicle._id.toString(),
       type: "oil_service",

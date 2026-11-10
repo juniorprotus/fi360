@@ -68,6 +68,7 @@ router.get("/me", async (req: Request, res: Response): Promise<void> => {
     res.json({
       success: true,
       data: {
+        authenticatedUserId: req.user!.userId,
         driver: {
           fullName: driver.fullName,
           licenseNumber: driver.licenseNumber,
@@ -118,7 +119,13 @@ router.get("/me/inspections/checklist", async (req: Request, res: Response): Pro
       res.status(404).json({ success: false, message: "The assigned vehicle is unavailable." });
       return;
     }
-    res.json({ success: true, data: getChecklistForVehicle(vehicle.type) });
+    res.json({
+      success: true,
+      data: {
+        authenticatedUserId: req.user!.userId,
+        checklist: getChecklistForVehicle(vehicle.type),
+      },
+    });
   } catch {
     res.status(500).json({ success: false, message: "Failed to fetch the inspection checklist." });
   }
@@ -143,7 +150,11 @@ router.get("/me/inspections", async (req: Request, res: Response): Promise<void>
       organizationId: organizationId(req),
       driverId: driver._id,
     }).sort({ submittedAt: -1 }).limit(100).lean();
-    res.json({ success: true, count: records.length, data: records });
+    res.json({
+      success: true,
+      count: records.length,
+      data: { authenticatedUserId: req.user!.userId, inspections: records },
+    });
   } catch {
     res.status(500).json({ success: false, message: "Failed to fetch inspection history." });
   }

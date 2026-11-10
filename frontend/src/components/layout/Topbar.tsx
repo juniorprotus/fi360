@@ -6,6 +6,7 @@ import Image from "next/image";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { ThemeToggle } from "./ThemeToggle";
 import { ROLE_CONFIGS } from "@/lib/auth/rbac";
+import { toast } from "sonner";
 import {
   Bell,
   Search,
@@ -165,7 +166,9 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
                   type="button"
                   onClick={() => {
                     setUserMenuOpen(false);
-                    logout();
+                    void logout().catch((error: unknown) => {
+                      toast.error(error instanceof Error ? error.message : "Server-side logout could not be confirmed.");
+                    });
                   }}
                   className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 rounded-lg"
                 >

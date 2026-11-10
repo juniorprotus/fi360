@@ -73,10 +73,15 @@ In Vercel → Project → **Settings** → **Environment Variables**:
 
 | Key | Value | Environments |
 |---|---|---|
-| `NEXT_PUBLIC_API_URL` | `https://fi360.onrender.com` | Production, Preview (optional override) |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:5000` | Development (optional override) |
+| `NEXT_PUBLIC_FI360_DEPLOYMENT_ENV` | `production` | Production |
+| `NEXT_PUBLIC_API_URL` | Exact production backend origin | Production |
+| `NEXT_PUBLIC_PRODUCTION_API_URL` | Same exact production backend origin | Production and Preview |
+| `NEXT_PUBLIC_FI360_DEPLOYMENT_ENV` | `staging` | Preview |
+| `NEXT_PUBLIC_API_URL` | Exact isolated staging backend origin | Preview |
+| `NEXT_PUBLIC_STAGING_API_URL` | Same exact isolated staging backend origin | Preview |
+| `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:5000` (optional; local default) | Development |
 
-The frontend defaults to `https://fi360.onrender.com` in production and `http://127.0.0.1:5000` in development. Set `NEXT_PUBLIC_API_URL` in Vercel's **Settings → Environment Variables** only when overriding those defaults. It must be available at build time; adding it to `vercel.json` does not configure the project's environment variables. After changing it, create a new deployment so Next.js can inline the value into the frontend build.
+Production and Preview builds fail unless their deployment environment and API origins are explicitly configured. A Preview build requires `NEXT_PUBLIC_API_URL` to match `NEXT_PUBLIC_STAGING_API_URL` and rejects an origin equal to `NEXT_PUBLIC_PRODUCTION_API_URL`; a production build requires `NEXT_PUBLIC_API_URL` to match the explicit production origin. Set all values in Vercel's environment scopes and create a new deployment after changes because Next.js embeds public variables at build time. Never use the production API URL in the Preview scope. Local development defaults only to loopback; test and E2E configurations must also use explicit loopback URLs.
 
 ### C. Deploy
 Click **"Deploy"** — Vercel auto-deploys on every push to `main`.

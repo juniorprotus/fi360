@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import {
   Wrench,
   Plus,
@@ -9,6 +9,7 @@ import {
   RotateCw,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/lib/auth/AuthContext";
 import {
   fetchWorkOrders,
   fetchWorkshopVehicles,
@@ -17,6 +18,7 @@ import {
   CreateWorkOrderInput,
   WorkOrderItem,
 } from "@/lib/api";
+import type { UserScopedCacheIdentity } from "@/lib/api";
 import type { Vehicle } from "@/types/fleet";
 
 const MAINTENANCE_TYPES = [
@@ -34,16 +36,58 @@ function hasRecordedCost(order: WorkOrderItem): order is WorkOrderItem & { cost:
   return typeof order.cost === "number" && (order.costRecorded === true || order.cost > 0);
 }
 
+function sameIdentity(
+  left: UserScopedCacheIdentity | null,
+  right: UserScopedCacheIdentity | null
+): boolean {
+  return left?.userId === right?.userId &&
+    left?.organizationId === right?.organizationId;
+}
+
 export default function WorkshopDashboardPage() {
+  const { user } = useAuth();
+  const userId = user?.id;
+  const organizationId = user?.organizationId;
+  const activeUserIdRef = useRef<string | null>(userId ?? null);
+  const vehicleRequestSequenceRef = useRef(0);
+  const workOrderRequestSequenceRef = useRef(0);
+  const activeWorkOrderIdentityRef = useRef<UserScopedCacheIdentity | null>(
+    userId && organizationId
+      ? { userId, organizationId }
+      : null
+  );
   const [orders, setOrders] = useState<WorkOrderItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [ordersOwner, setOrdersOwner] = useState<UserScopedCacheIdentity | null>(null);
+  const [loading, setLoading] = useState(Boolean(userId && organizationId));
   const [filter, setFilter] = useState<string>("all");
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [vehiclesOwnerId, setVehiclesOwnerId] = useState<string | null>(null);
   const [vehiclesLoading, setVehiclesLoading] = useState(false);
+  const visibleVehicles = vehiclesOwnerId === user?.id ? vehicles : [];
+  const visibleVehiclesLoading = vehiclesOwnerId === user?.id && vehiclesLoading;
+  const currentWorkOrderIdentity = userId && organizationId
+    ? { userId, organizationId }
+    : null;
+  const visibleOrders = sameIdentity(ordersOwner, currentWorkOrderIdentity) ? orders : [];
+
+  useLayoutEffect(() => {
+    activeUserIdRef.current = userId ?? null;
+    vehicleRequestSequenceRef.current += 1;
+    const nextIdentity = userId && organizationId
+      ? { userId, organizationId }
+      : null;
+    if (!sameIdentity(activeWorkOrderIdentityRef.current, nextIdentity)) {
+      activeWorkOrderIdentityRef.current = nextIdentity;
+      workOrderRequestSequenceRef.current += 1;
+      setOrders([]);
+      setOrdersOwner(null);
+      setLoading(Boolean(nextIdentity));
+    }
+  }, [userId, organizationId]);
 
   // Form State
   const [formData, setFormData] = useState<CreateWorkOrderInput>({
@@ -56,40 +100,68 @@ export default function WorkshopDashboardPage() {
     scheduledDate: new Date().toISOString().substring(0, 10),
   });
 
-  const loadData = useCallback(async () => {
-    try {
-      const data = await fetchWorkOrders();
-      setOrders(data);
-    } catch {
-      toast.error("Failed to load workshop work orders");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadData = useCallback(() => {
+    const identity = userId && organizationId
+      ? { userId, organizationId }
+      : null;
+    if (!identity) return;
+    const requestSequence = ++workOrderRequestSequenceRef.current;
+    void (async () => {
+      try {
+        const data = await fetchWorkOrders();
+        if (
+          requestSequence === workOrderRequestSequenceRef.current &&
+          sameIdentity(activeWorkOrderIdentityRef.current, identity)
+        ) {
+          setOrders(data);
+          setOrdersOwner(identity);
+        }
+      } catch {
+        if (
+          requestSequence === workOrderRequestSequenceRef.current &&
+          sameIdentity(activeWorkOrderIdentityRef.current, identity)
+        ) {
+          setOrders([]);
+          setOrdersOwner(identity);
+          toast.error("Failed to load workshop work orders");
+        }
+      } finally {
+        if (
+          requestSequence === workOrderRequestSequenceRef.current &&
+          sameIdentity(activeWorkOrderIdentityRef.current, identity)
+        ) {
+          setLoading(false);
+        }
+      }
+    })();
+  }, [userId, organizationId]);
 
   useEffect(() => {
-    let active = true;
-    fetchWorkOrders()
-      .then((data) => {
-        if (active) setOrders(data);
-      })
-      .catch(() => {
-        if (active) toast.error("Failed to load workshop work orders");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    loadData();
     return () => {
-      active = false;
+      workOrderRequestSequenceRef.current += 1;
     };
-  }, []);
+  }, [loadData]);
 
   const handleSync = () => {
-    setLoading(true);
+    setLoading(Boolean(currentWorkOrderIdentity));
     void loadData();
   };
 
+  const closeCreateModal = () => {
+    vehicleRequestSequenceRef.current += 1;
+    setIsModalOpen(false);
+    setVehicles([]);
+    setVehiclesLoading(false);
+  };
+
   const openCreateModal = async () => {
+    const accountId = user?.id;
+    if (!accountId) {
+      toast.error("A verified user session is required to load organization vehicles.");
+      return;
+    }
+    const requestSequence = ++vehicleRequestSequenceRef.current;
     setFormData({
       vehicleId: "",
       description: "",
@@ -100,14 +172,27 @@ export default function WorkshopDashboardPage() {
       scheduledDate: new Date().toISOString().substring(0, 10),
     });
     setIsModalOpen(true);
+    setVehicles([]);
+    setVehiclesOwnerId(accountId);
     setVehiclesLoading(true);
     try {
-      setVehicles(await fetchWorkshopVehicles());
+      const nextVehicles = await fetchWorkshopVehicles();
+      if (
+        requestSequence === vehicleRequestSequenceRef.current &&
+        activeUserIdRef.current === accountId
+      ) {
+        setVehicles(nextVehicles);
+      }
     } catch (error) {
-      setVehicles([]);
-      toast.error(error instanceof Error ? error.message : "Failed to load organization vehicles");
+      if (
+        requestSequence === vehicleRequestSequenceRef.current &&
+        activeUserIdRef.current === accountId
+      ) {
+        setVehicles([]);
+        toast.error(error instanceof Error ? error.message : "Failed to load organization vehicles");
+      }
     } finally {
-      setVehiclesLoading(false);
+      if (requestSequence === vehicleRequestSequenceRef.current) setVehiclesLoading(false);
     }
   };
 
@@ -118,31 +203,51 @@ export default function WorkshopDashboardPage() {
       return;
     }
 
+    const identity = currentWorkOrderIdentity;
+    if (!identity || !sameIdentity(activeWorkOrderIdentityRef.current, identity)) {
+      toast.error("A verified user session is required to create a work order.");
+      return;
+    }
+
     setSubmitting(true);
     try {
       const created = await createWorkOrder(formData);
-      setOrders((prev) => [created, ...prev]);
-      toast.success(`Work order for ${created.vehiclePlate || "selected vehicle"} registered`);
-      setIsModalOpen(false);
+      if (sameIdentity(activeWorkOrderIdentityRef.current, identity)) {
+        setOrders((prev) => [created, ...prev]);
+        setOrdersOwner(identity);
+        toast.success(`Work order for ${created.vehiclePlate || "selected vehicle"} registered`);
+        closeCreateModal();
+      }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to create work order");
+      if (sameIdentity(activeWorkOrderIdentityRef.current, identity)) {
+        toast.error(error instanceof Error ? error.message : "Failed to create work order");
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleStatusChange = async (id: string, newStatus: "scheduled" | "in_progress" | "completed") => {
+    const identity = currentWorkOrderIdentity;
+    if (!identity || !sameIdentity(activeWorkOrderIdentityRef.current, identity)) {
+      toast.error("A verified user session is required to update a work order.");
+      return;
+    }
     try {
       const updated = await updateWorkOrderStatus(id, newStatus);
-      setOrders((prev) => prev.map((order) => ((order._id || order.id) === id ? updated : order)));
-      toast.success(`Work order status transitioned to ${updated.status.replace("_", " ")}`);
+      if (sameIdentity(activeWorkOrderIdentityRef.current, identity)) {
+        setOrders((prev) => prev.map((order) => ((order._id || order.id) === id ? updated : order)));
+        toast.success(`Work order status transitioned to ${updated.status.replace("_", " ")}`);
+      }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to update work order status");
+      if (sameIdentity(activeWorkOrderIdentityRef.current, identity)) {
+        toast.error(error instanceof Error ? error.message : "Failed to update work order status");
+      }
     }
   };
 
-  const filteredOrders = orders.filter((o) => filter === "all" || o.status === filter);
-  const recordedCosts = orders.filter(hasRecordedCost);
+  const filteredOrders = visibleOrders.filter((o) => filter === "all" || o.status === filter);
+  const recordedCosts = visibleOrders.filter(hasRecordedCost);
   const totalRecordedCost = recordedCosts.reduce((total, order) => total + (order.cost || 0), 0);
 
   return (
@@ -188,7 +293,7 @@ export default function WorkshopDashboardPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Scheduled Jobs</span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-            {orders.filter((o) => o.status === "scheduled").length}
+            {visibleOrders.filter((o) => o.status === "scheduled").length}
           </div>
           <span className="text-[11px] text-blue-600 dark:text-blue-400 font-medium">Awaiting workshop bay</span>
         </div>
@@ -196,7 +301,7 @@ export default function WorkshopDashboardPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">In Progress (Bays Active)</span>
           <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
-            {orders.filter((o) => o.status === "in_progress").length}
+            {visibleOrders.filter((o) => o.status === "in_progress").length}
           </div>
           <span className="text-[11px] text-slate-500 font-medium">Technicians working</span>
         </div>
@@ -204,7 +309,7 @@ export default function WorkshopDashboardPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Completed Repairs</span>
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-            {orders.filter((o) => o.status === "completed").length}
+            {visibleOrders.filter((o) => o.status === "completed").length}
           </div>
           <span className="text-[11px] text-emerald-600 font-medium">Returned to operational service</span>
         </div>
@@ -232,7 +337,7 @@ export default function WorkshopDashboardPage() {
                 : "border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
             }`}
           >
-            {tab.replace("_", " ")} ({orders.filter((o) => tab === "all" || o.status === tab).length})
+            {tab.replace("_", " ")} ({visibleOrders.filter((o) => tab === "all" || o.status === tab).length})
           </button>
         ))}
       </div>
@@ -342,7 +447,7 @@ export default function WorkshopDashboardPage() {
                   Create Workshop Work Order
                 </h3>
               </div>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+              <button onClick={closeCreateModal} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -361,9 +466,9 @@ export default function WorkshopDashboardPage() {
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     <option value="">
-                      {vehiclesLoading ? "Loading vehicles..." : vehicles.length ? "Select a vehicle" : "No vehicles available"}
+                      {visibleVehiclesLoading ? "Loading vehicles..." : visibleVehicles.length ? "Select a vehicle" : "No vehicles available"}
                     </option>
-                    {vehicles.map((vehicle) => (
+                      {visibleVehicles.map((vehicle) => (
                       <option key={vehicle._id} value={vehicle._id}>
                         {vehicle.plateNumber} - {[vehicle.make, vehicle.model].filter(Boolean).join(" ")}
                       </option>
@@ -456,7 +561,7 @@ export default function WorkshopDashboardPage() {
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={closeCreateModal}
                   className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
                   Cancel

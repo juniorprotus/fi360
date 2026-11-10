@@ -161,19 +161,13 @@ router.get("/me", authenticate, (req: Request, res: Response): void => {
 router.post("/logout", async (req: Request, res: Response): Promise<void> => {
   const isProd = process.env.NODE_ENV === "production";
   const cookieToken: unknown = req.cookies?.fi360_token;
+  let revocationFailure: unknown;
   if (typeof cookieToken === "string" && cookieToken.length > 0) {
     try {
       await AuthService.revokeSession(cookieToken);
     } catch (error) {
-      if (error instanceof AuthDatabaseUnavailableError || !isDbConnected()) {
-        res.status(503).json({
-          success: false,
-          message: "Authentication service is temporarily unavailable. Please retry logout.",
-        });
-        return;
-      }
-      res.status(500).json({ success: false, message: "Logout could not be completed. Please retry." });
-      return;
+      revocationFailure = error;
+      console.error("Session revocation failed during logout.");
     }
   }
   res.clearCookie("fi360_token", {
@@ -182,6 +176,18 @@ router.post("/logout", async (req: Request, res: Response): Promise<void> => {
     sameSite: isProd ? "none" : "lax",
     path: "/",
   });
+
+  if (revocationFailure) {
+    if (revocationFailure instanceof AuthDatabaseUnavailableError || !isDbConnected()) {
+      res.status(503).json({
+        success: false,
+        message: "Authentication service is temporarily unavailable. Please retry logout.",
+      });
+      return;
+    }
+    res.status(500).json({ success: false, message: "Logout could not be completed. Please retry." });
+    return;
+  }
 
   res.status(200).json({
     success: true,
