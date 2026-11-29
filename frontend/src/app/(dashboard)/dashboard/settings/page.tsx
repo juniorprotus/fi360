@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import { useAuth } from "@/lib/auth/AuthContext";
-import { Settings, Building2, CreditCard, Bell, Shield, Check } from "lucide-react";
 import { toast } from "sonner";
 
 export default function SettingsModulePage() {

@@ -1,13 +1,18 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { Disc, Plus, AlertTriangle, CheckCircle2, RotateCw, Search, Trash2, Gauge, X, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { fetchTyres, createTyre, updateTyre, deleteTyre, TyreItem } from "@/lib/api";
 
+function isTyreStatus(value: string): value is TyreItem["status"] {
+  return value === "good" || value === "warning" || value === "critical_wear";
+}
+
 export default function TyreManagementPage() {
   const [tyres, setTyres] = useState<TyreItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [refreshKey, setRefreshKey] = useState<number>(0);
   const [searchTerm, setSearchTerm] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
@@ -35,21 +40,33 @@ export default function TyreManagementPage() {
     status: "good",
   });
 
-  const loadData = useCallback(async () => {
+  const loadData = () => {
     setLoading(true);
-    try {
-      const data = await fetchTyres();
-      setTyres(data);
-    } catch {
-      toast.error("Failed to load tyre registry");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    setRefreshKey((prev) => prev + 1);
+  };
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let cancelled = false;
+    fetchTyres()
+      .then((data) => {
+        if (!cancelled) {
+          setTyres(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          toast.error("Failed to load tyre registry");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
 
   const openCreateModal = () => {
     setFormData({
@@ -77,8 +94,8 @@ export default function TyreManagementPage() {
       setTyres((prev) => [created, ...prev]);
       toast.success(`Tyre ${created.serialNumber} registered & mounted`);
       setIsModalOpen(false);
-    } catch (err: any) {
-      toast.error(err.message || "Failed to register tyre");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error && err.message ? err.message : "Failed to register tyre");
     } finally {
       setSubmitting(false);
     }
@@ -412,7 +429,12 @@ export default function TyreManagementPage() {
                   </label>
                   <select
                     value={formData.status}
-                    onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      if (isTyreStatus(nextStatus)) {
+                        setFormData({ ...formData, status: nextStatus });
+                      }
+                    }}
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     <option value="good">Good</option>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
@@ -77,20 +77,7 @@ export default function LandingPage() {
   const [isCarouselPaused, setIsCarouselPaused] = useState(false);
   const outcomeScrollRef = useRef<HTMLDivElement>(null);
 
-  // Auto-advance outcome cards carousel every 6s when not paused
-  useEffect(() => {
-    if (isCarouselPaused) return;
-    const interval = setInterval(() => {
-      setActiveOutcomeCard((prev) => {
-        const next = (prev + 1) % outcomeCards.length;
-        scrollToOutcomeCard(next);
-        return next;
-      });
-    }, 6000);
-    return () => clearInterval(interval);
-  }, [isCarouselPaused, outcomeCards.length]);
-
-  const scrollToOutcomeCard = (index: number) => {
+  const scrollToOutcomeCard = useCallback((index: number) => {
     if (outcomeScrollRef.current) {
       const container = outcomeScrollRef.current;
       const targetCard = container.children[index] as HTMLElement;
@@ -100,7 +87,17 @@ export default function LandingPage() {
         setActiveOutcomeCard(index);
       }
     }
-  };
+  }, []);
+
+  // Auto-advance outcome cards carousel every 6s when not paused
+  useEffect(() => {
+    if (isCarouselPaused) return;
+    const interval = setInterval(() => {
+      const next = (activeOutcomeCard + 1) % outcomeCards.length;
+      scrollToOutcomeCard(next);
+    }, 6000);
+    return () => clearInterval(interval);
+  }, [isCarouselPaused, activeOutcomeCard, scrollToOutcomeCard]);
 
   const handlePrevOutcome = () => {
     const newIndex = activeOutcomeCard === 0 ? outcomeCards.length - 1 : activeOutcomeCard - 1;

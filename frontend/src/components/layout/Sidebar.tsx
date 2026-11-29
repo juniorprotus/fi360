@@ -16,7 +16,6 @@ import {
   Send,
   DollarSign,
   Radio,
-  BarChart3,
   Shield,
   Layers,
   Settings,

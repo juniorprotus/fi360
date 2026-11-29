@@ -1,4 +1,4 @@
-import { Vehicle, FleetMetrics, BackendHealth } from "../types/fleet";
+import { Vehicle, FleetMetrics, BackendHealth, AIPredictionResponse } from "../types/fleet";
 import type { UserRole } from "./auth/rbac";
 import { API_BASE_URL } from "./apiBase";
 import { AUTH_SESSION_EXPIRED_EVENT } from "./auth/session-sync";
@@ -203,7 +203,19 @@ export async function fetchHealth(): Promise<{ data: BackendHealth; isFallback: 
   }
 }
 
-export async function fetchAIPrediction(telematicsData: any): Promise<{ data: any; isFallback: boolean }> {
+export interface AIPredictionTelematicsInput {
+  make: string;
+  model: string;
+  year: number;
+  odometerKm: number;
+  engineHours: number;
+  batteryVoltage?: number;
+  recentFaultCodes?: string[];
+}
+
+export async function fetchAIPrediction(
+  telematicsData: AIPredictionTelematicsInput
+): Promise<{ data: AIPredictionResponse; isFallback: boolean }> {
   try {
     const res = await authFetch(`${API_BASE!}/api/ai/predict-maintenance`, {
       method: "POST",
@@ -213,7 +225,7 @@ export async function fetchAIPrediction(telematicsData: any): Promise<{ data: an
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
+    const json: { data: AIPredictionResponse } = await res.json();
     return { data: json.data, isFallback: false };
   } catch {
     return {

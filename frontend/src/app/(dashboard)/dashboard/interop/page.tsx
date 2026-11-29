@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { Layers, Terminal, ExternalLink, Code2, CheckCircle2 } from "lucide-react";
 
 export default function InteropModulePage() {
   const endpoints = [

@@ -5,16 +5,9 @@ import {
   Users,
   Search,
   Plus,
-  ShieldCheck,
-  AlertTriangle,
-  Award,
-  Truck,
   Loader2,
   X,
   RotateCw,
-  Phone,
-  Calendar,
-  CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/AuthContext";
@@ -108,7 +101,16 @@ export default function DriversPage() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void loadData();
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [loadData]);
 
   const openCreateModal = () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Vehicle, VehicleStatus, VehicleType } from "@/types/fleet";
 import {
   fetchVehicles,
@@ -12,7 +12,6 @@ import {
   Truck,
   Plus,
   Search,
-  Filter,
   RefreshCw,
   Edit2,
   Trash2,
@@ -24,8 +23,6 @@ import {
   Loader2,
   Eye,
   Fuel,
-  Gauge,
-  Activity,
   AlertCircle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -33,6 +30,7 @@ import { toast } from "sonner";
 export default function FleetVehiclesPage() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const isMountedRef = useRef<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -74,16 +72,33 @@ export default function FleetVehiclesPage() {
     setLoading(true);
     try {
       const res = await fetchVehicles();
-      setVehicles(res.data);
+      if (isMountedRef.current) {
+        setVehicles(res.data);
+      }
     } catch {
-      toast.error("Failed to load fleet vehicles");
+      if (isMountedRef.current) {
+        toast.error("Failed to load fleet vehicles");
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadVehicles();
+    isMountedRef.current = true;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void loadVehicles();
+      }
+    }, 0);
+    return () => {
+      isMountedRef.current = false;
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [loadVehicles]);
 
   const openCreateModal = () => {

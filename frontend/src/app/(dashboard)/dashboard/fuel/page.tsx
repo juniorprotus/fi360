@@ -1,13 +1,14 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
-import { Fuel, Plus, TrendingDown, DollarSign, Calendar, Search, Trash2, Loader2, X, RefreshCw } from "lucide-react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { Fuel, Plus, Search, Loader2, X, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { fetchFuelLogs, createFuelLog, FuelItem } from "@/lib/api";
 
 export default function FuelManagementPage() {
   const [logs, setLogs] = useState<FuelItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const isMountedRef = useRef(true);
   const [searchTerm, setSearchTerm] = useState("");
 
   // Modal State
@@ -29,17 +30,44 @@ export default function FuelManagementPage() {
     setLoading(true);
     try {
       const data = await fetchFuelLogs();
-      setLogs(data);
+      if (isMountedRef.current) {
+        setLogs(data);
+      }
     } catch {
-      toast.error("Failed to load fuel transactions");
+      if (isMountedRef.current) {
+        toast.error("Failed to load fuel transactions");
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    isMountedRef.current = true;
+    let cancelled = false;
+    fetchFuelLogs()
+      .then((data) => {
+        if (!cancelled) {
+          setLogs(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          toast.error("Failed to load fuel transactions");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      isMountedRef.current = false;
+      cancelled = true;
+    };
+  }, []);
 
   const openCreateModal = () => {
     setFormData({
@@ -67,8 +95,8 @@ export default function FuelManagementPage() {
       setLogs((prev) => [created, ...prev]);
       toast.success(`Fuel receipt ${created.receiptNumber} recorded successfully`);
       setIsModalOpen(false);
-    } catch (err: any) {
-      toast.error(err.message || "Failed to record fuel fill-up");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error && err.message ? err.message : "Failed to record fuel fill-up");
     } finally {
       setSubmitting(false);
     }

@@ -1,6 +1,6 @@
 import React from "react";
 import { BackendHealth } from "../../types/fleet";
-import { ShieldCheck, Activity, Database, Server } from "lucide-react";
+import { ShieldCheck, Database, Server } from "lucide-react";
 
 interface HealthMonitorWidgetProps {
   health: BackendHealth;

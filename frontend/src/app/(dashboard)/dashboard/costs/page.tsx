@@ -2,9 +2,6 @@
 
 import React from "react";
 import {
-  DollarSign,
-  TrendingDown,
-  BarChart3,
   Fuel,
   Wrench,
   Disc,

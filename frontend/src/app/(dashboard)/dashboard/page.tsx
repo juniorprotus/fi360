@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { ROLE_CONFIGS } from "@/lib/auth/rbac";
@@ -17,10 +17,6 @@ import {
   Truck,
   Wrench,
   ClipboardCheck,
-  Send,
-  DollarSign,
-  Users,
-  CheckCircle2,
   AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -38,6 +34,7 @@ export default function DashboardOverviewPage() {
     inactive: 0,
   });
   const [loading, setLoading] = useState<boolean>(true);
+  const isMountedRef = useRef<boolean>(true);
 
   const loadData = useCallback(async () => {
     try {
@@ -45,20 +42,51 @@ export default function DashboardOverviewPage() {
         fetchVehicles(),
         fetchVehicleMetrics(),
       ]);
-      setVehicles(vRes.data);
-      setMetrics(mRes.data);
+      if (isMountedRef.current) {
+        setVehicles(vRes.data);
+        setMetrics(mRes.data);
+      }
     } catch (err) {
-      console.error("Dashboard data load error:", err);
-      toast.error("Failed to refresh fleet telemetry");
+      if (isMountedRef.current) {
+        console.error("Dashboard data load error:", err);
+        toast.error("Failed to refresh fleet telemetry");
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadData();
+    isMountedRef.current = true;
+    let cancelled = false;
+
+    Promise.all([fetchVehicles(), fetchVehicleMetrics()])
+      .then(([vRes, mRes]) => {
+        if (!cancelled) {
+          setVehicles(vRes.data);
+          setMetrics(mRes.data);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error("Dashboard data load error:", err);
+          toast.error("Failed to refresh fleet telemetry");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+
     const interval = setInterval(loadData, 30000);
-    return () => clearInterval(interval);
+    return () => {
+      isMountedRef.current = false;
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [loadData]);
 
   return (

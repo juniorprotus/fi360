@@ -14,7 +14,6 @@ interface VehicleTableWidgetProps {
 export function VehicleTableWidget({
   vehicles,
   isFallback,
-  loading: _loading,
   onRefresh,
 }: VehicleTableWidgetProps) {
   const [filter, setFilter] = useState<string>("all");

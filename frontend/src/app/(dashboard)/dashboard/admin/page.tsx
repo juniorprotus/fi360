@@ -1,20 +1,15 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import {
   Shield,
-  Key,
-  Users,
   Lock,
   CheckCircle2,
   Plus,
-  UserCheck,
   Download,
   Trash2,
   X,
   Loader2,
-  RefreshCw,
-  Sliders,
 } from "lucide-react";
 import { toast } from "sonner";
 import { UserRole, ROLE_CONFIGS } from "@/lib/auth/rbac";
@@ -41,9 +36,37 @@ const DEFAULT_MEMBERS: TeamMember[] = [
 const ADMIN_STORAGE_KEY = "fi360_persisted_team_members";
 const AUDIT_STORAGE_KEY = "fi360_persisted_audit_logs";
 
+const INITIAL_AUDIT_LOGS: { id: string; action: string; user: string; time: string }[] = [
+  { id: "l_1", action: "Tenant Security Policy initialized: MFA Enforced", user: "Alex Sterling (Owner)", time: "10 mins ago" },
+  { id: "l_2", action: "Vehicle KBZ-482L assigned to John Maina", user: "Daniel Ochieng (Fleet Manager)", time: "25 mins ago" },
+  { id: "l_3", action: "Work Order WO-2026-089 approved for bay 3", user: "James Wachira (Workshop Lead)", time: "1 hour ago" },
+];
+
+function loadFromStorage<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw) as T;
+    localStorage.setItem(key, JSON.stringify(fallback));
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+let auditIdCounter = 0;
+function nextAuditId(): string {
+  auditIdCounter += 1;
+  return `l_${auditIdCounter}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export default function AdminModulePage() {
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [auditLogs, setAuditLogs] = useState<{ id: string; action: string; user: string; time: string }[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>(
+    () => loadFromStorage(ADMIN_STORAGE_KEY, DEFAULT_MEMBERS),
+  );
+  const [auditLogs, setAuditLogs] = useState<{ id: string; action: string; user: string; time: string }[]>(
+    () => loadFromStorage(AUDIT_STORAGE_KEY, INITIAL_AUDIT_LOGS),
+  );
 
   // Security Toggles
   const [enforceMfa, setEnforceMfa] = useState(true);
@@ -60,29 +83,6 @@ export default function AdminModulePage() {
     department: "Operations",
   });
 
-  useEffect(() => {
-    try {
-      const storedM = localStorage.getItem(ADMIN_STORAGE_KEY);
-      if (storedM) setMembers(JSON.parse(storedM));
-      else {
-        localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(DEFAULT_MEMBERS));
-        setMembers(DEFAULT_MEMBERS);
-      }
-
-      const storedA = localStorage.getItem(AUDIT_STORAGE_KEY);
-      if (storedA) setAuditLogs(JSON.parse(storedA));
-      else {
-        const initialLogs = [
-          { id: "l_1", action: "Tenant Security Policy initialized: MFA Enforced", user: "Alex Sterling (Owner)", time: "10 mins ago" },
-          { id: "l_2", action: "Vehicle KBZ-482L assigned to John Maina", user: "Daniel Ochieng (Fleet Manager)", time: "25 mins ago" },
-          { id: "l_3", action: "Work Order WO-2026-089 approved for bay 3", user: "James Wachira (Workshop Lead)", time: "1 hour ago" },
-        ];
-        localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(initialLogs));
-        setAuditLogs(initialLogs);
-      }
-    } catch {}
-  }, []);
-
   const saveMembers = (newMembers: TeamMember[]) => {
     setMembers(newMembers);
     try {
@@ -92,7 +92,7 @@ export default function AdminModulePage() {
 
   const addAuditLog = (action: string) => {
     const newLog = {
-      id: `l_${Date.now()}`,
+      id: nextAuditId(),
       action,
       user: "Alex Sterling (Admin)",
       time: "Just now",

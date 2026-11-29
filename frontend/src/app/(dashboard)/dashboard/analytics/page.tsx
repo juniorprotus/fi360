@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Sparkles, TrendingUp, Cpu, AlertTriangle, ShieldCheck, BarChart3 } from "lucide-react";
+import { Sparkles, TrendingUp, ShieldCheck } from "lucide-react";
 
 export default function AnalyticsModulePage() {
   return (

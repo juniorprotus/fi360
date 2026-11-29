@@ -6,7 +6,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
-import { Building2, ArrowRight, Loader2, Lock, Mail, User, Shield } from "lucide-react";
+import { Building2, ArrowRight, Loader2, Lock, Mail, User } from "lucide-react";
 import { toast } from "sonner";
 
 export default function RegisterPage() {

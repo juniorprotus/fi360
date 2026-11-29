@@ -1,16 +1,12 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Send,
-  MapPin,
-  Clock,
   CheckCircle2,
-  AlertCircle,
   Truck,
   Plus,
   Search,
-  Filter,
   Loader2,
   X,
   RotateCw,
@@ -21,6 +17,7 @@ import { fetchTrips, createTrip, updateTripStatus, TripItem } from "@/lib/api";
 export default function TransportOperationsPage() {
   const [trips, setTrips] = useState<TripItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
@@ -40,21 +37,33 @@ export default function TransportOperationsPage() {
     status: "dispatched",
   });
 
-  const loadData = useCallback(async () => {
+  const loadData = () => {
     setLoading(true);
-    try {
-      const data = await fetchTrips();
-      setTrips(data);
-    } catch {
-      toast.error("Failed to load dispatch trips");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    setRefreshNonce((prev) => prev + 1);
+  };
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let cancelled = false;
+    fetchTrips()
+      .then((data) => {
+        if (!cancelled) {
+          setTrips(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          toast.error("Failed to load dispatch trips");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshNonce]);
 
   const openCreateModal = () => {
     setFormData({
@@ -83,8 +92,8 @@ export default function TransportOperationsPage() {
       setTrips((prev) => [created, ...prev]);
       toast.success(`Trip ${created.tripNumber} dispatched successfully`);
       setIsModalOpen(false);
-    } catch (err: any) {
-      toast.error(err.message || "Failed to create trip manifest");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error && err.message ? err.message : "Failed to create trip manifest");
     } finally {
       setSubmitting(false);
     }

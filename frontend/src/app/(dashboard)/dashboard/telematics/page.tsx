@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { Radio, MapPin, Activity, Wifi, Cpu, Signal } from "lucide-react";
 
 export default function TelematicsModulePage() {
   const telemetryFeeds = [
