@@ -882,6 +882,22 @@ async function run(): Promise<void> {
       linkedUserId: foreignDriver._id.toString(),
     });
     assertPass(foreignLink.status === 400, "manager cannot link a driver account from another organization");
+    const foreignLinkUpdate = await request(
+      baseUrl,
+      "PATCH",
+      `/api/drivers/${linkableDriver._id.toString()}`,
+      ownerCookie,
+      { linkedUserId: foreignDriver._id.toString() }
+    );
+    assertPass(foreignLinkUpdate.status === 400, "manager cannot assign a cross-organization linked user through update");
+    const invalidLinkedUserUpdate = await request(
+      baseUrl,
+      "PATCH",
+      `/api/drivers/${linkableDriver._id.toString()}`,
+      ownerCookie,
+      { linkedUserId: "not-an-object-id" }
+    );
+    assertPass(invalidLinkedUserUpdate.status === 400, "invalid non-empty linked user ObjectId is rejected");
 
     const availableAccounts = await request(baseUrl, "GET", "/api/drivers/available-accounts", ownerCookie);
     const availableIds = availableAccounts.body.data.map((account: { id: string }) => account.id);
@@ -1029,6 +1045,28 @@ async function run(): Promise<void> {
       unlinkResponse.status === 200 &&
         unlinkedPortal.status === 404,
       "removing a driver account link immediately removes portal access"
+    );
+
+    const relinkedBeforeEmptyUnlink = await request(
+      baseUrl,
+      "PATCH",
+      `/api/drivers/${linkableDriver._id.toString()}`,
+      ownerCookie,
+      { linkedUserId: linkableDriverUser._id.toString() }
+    );
+    const emptyUnlinkResponse = await request(
+      baseUrl,
+      "PATCH",
+      `/api/drivers/${linkableDriver._id.toString()}`,
+      ownerCookie,
+      { linkedUserId: "" }
+    );
+    const emptyUnlinkedPortal = await request(baseUrl, "GET", "/api/drivers/me", linkedDriverCookie);
+    assertPass(
+      relinkedBeforeEmptyUnlink.status === 200 &&
+        emptyUnlinkResponse.status === 200 &&
+        emptyUnlinkedPortal.status === 404,
+      "empty linked user value unlinks the existing driver account through an atomic unset"
     );
   } finally {
     if (server) {

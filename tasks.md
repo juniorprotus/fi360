@@ -304,4 +304,5 @@
 - [x] Typed inspection outcomes with the `InspectionOutcome` union and vehicle safety filters/updates with actual vehicle safety-state types.
 - [x] Backend build and lint pass with Mongoose 9.13.4 and MongoDB 7.9.1; memory-backed auth, cross-instance auth, transaction-failure, driver, user, security, body-parser, and schema suites pass.
 - [x] Upgraded the backend development dependency `mongodb-memory-server` from 11.5.0 to 12.0.0, retaining Mongoose 9.13.4 and the MongoDB 7.0.14 test binary; full and production audits report zero vulnerabilities and all memory-based suites pass.
+- [x] Normalized empty and null driver `linkedUserId` update values to an unlink operation using MongoDB `$unset`; added regressions for null, empty, valid, invalid, and cross-organization linked-user updates.
 - [ ] Live `test:users` remains guarded until `FI360_TEST_MONGODB_URI` is explicitly configured for a dedicated test database.
