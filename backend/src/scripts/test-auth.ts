@@ -287,33 +287,33 @@ async function runTests(): Promise<void> {
     }) as typeof AuthService.revokeSession;
     try {
       const failedLogout = await request("POST", "/api/auth/logout", undefined, {
-        Cookie: registrationCookie,
+        Cookie: sessionCookie,
       });
       check(
         failedLogout.status === 500 &&
           failedLogout.body.success === false &&
-          cookieFromHeader(failedLogout.headers["set-cookie"]) === "fi360_token=",
-        "logout reports revocation failure and still expires the browser cookie"
+          cookieFromHeader(failedLogout.headers["set-cookie"]) !== "fi360_token=",
+        "logout reports revocation failure without clearing the retryable browser cookie"
       );
       const failedLogoutSession = await request("GET", "/api/auth/me", undefined, {
-        Cookie: registrationCookie,
+        Cookie: sessionCookie,
       });
       check(
         failedLogoutSession.status === 200,
-        "logout does not claim revocation when session revocation fails"
+        "session remains usable when revocation fails, allowing the client to retry logout"
       );
 
       AuthService.revokeSession = (async () => {
         throw new AuthDatabaseUnavailableError();
       }) as typeof AuthService.revokeSession;
       const unavailableLogout = await request("POST", "/api/auth/logout", undefined, {
-        Cookie: registrationCookie,
+        Cookie: sessionCookie,
       });
       check(
         unavailableLogout.status === 503 &&
           unavailableLogout.body.success === false &&
-          cookieFromHeader(unavailableLogout.headers["set-cookie"]) === "fi360_token=",
-        "database revocation failure returns 503 and still expires the browser cookie"
+          cookieFromHeader(unavailableLogout.headers["set-cookie"]) !== "fi360_token=",
+        "database revocation failure returns 503 and preserves the cookie for retry"
       );
     } finally {
       AuthService.revokeSession = originalRevokeSession;

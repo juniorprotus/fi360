@@ -170,14 +170,10 @@ router.post("/logout", async (req: Request, res: Response): Promise<void> => {
       console.error("Session revocation failed during logout.");
     }
   }
-  res.clearCookie("fi360_token", {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? "none" : "lax",
-    path: "/",
-  });
-
   if (revocationFailure) {
+    // Keep the HttpOnly cookie so the client can retry revocation. Clearing it here
+    // would strand an active server-side session that can no longer be revoked by
+    // the legitimate browser.
     if (revocationFailure instanceof AuthDatabaseUnavailableError || !isDbConnected()) {
       res.status(503).json({
         success: false,
@@ -188,6 +184,13 @@ router.post("/logout", async (req: Request, res: Response): Promise<void> => {
     res.status(500).json({ success: false, message: "Logout could not be completed. Please retry." });
     return;
   }
+
+  res.clearCookie("fi360_token", {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? "none" : "lax",
+    path: "/",
+  });
 
   res.status(200).json({
     success: true,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {
   PredictiveMaintenanceRequestSchema,
 } from "../modules/ai/ai.schema";
-import { DriverCreateSchema } from "../modules/drivers/driver.schema";
+import { DriverCreateSchema, DriverUpdateSchema } from "../modules/drivers/driver.schema";
 import { MaintenanceCreateSchema } from "../modules/maintenance/maintenance.schema";
 import { OrganizationCreateSchema, ModuleEnum } from "../modules/organization/organization.schema";
 import { VehicleCreateSchema } from "../modules/vehicle/vehicle.schema";
@@ -61,6 +61,15 @@ check(
 check(
   !DriverCreateSchema.safeParse({ ...driver, fullName: undefined }).success,
   "driver rejects missing required fields"
+);
+const parsedNullLinkedUser = DriverUpdateSchema.safeParse({ linkedUserId: null });
+check(parsedNullLinkedUser.success && parsedNullLinkedUser.data.linkedUserId === null, "driver update normalizes null linked user to unlink");
+const parsedEmptyLinkedUser = DriverUpdateSchema.safeParse({ linkedUserId: "" });
+check(parsedEmptyLinkedUser.success && parsedEmptyLinkedUser.data.linkedUserId === null, "driver update normalizes empty linked user to unlink");
+const validObjectId = "507f1f77bcf86cd799439011";
+check(
+  DriverUpdateSchema.safeParse({ linkedUserId: validObjectId }).success,
+  "driver update accepts a valid linked user ObjectId"
 );
 
 const organization = {

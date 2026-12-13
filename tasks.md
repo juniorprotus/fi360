@@ -297,3 +297,12 @@
 - [x] Added API URL resolver regressions and documented the required Vercel environment scopes.
 - [x] API URL tests passed (12/12); full frontend Vitest passed (42/42); frontend TypeScript and focused ESLint passed; Next config accepted valid staging/production origins and rejected missing or production-targeting Preview configuration; `git diff --check` passed.
 - [ ] Isolated Microsoft Edge E2E discovered all four tests, but Driver A login remained on `/login` after the API returned success; 1 test failed and 3 serial dependent tests did not run. No auth/E2E assertions were changed.
+
+## 2026-12-13 Mongoose 9 Backend Stabilisation
+- [x] Replaced the password pre-save callback hook with promise-based async middleware, preserving 12-round bcrypt hashing and password modification checks.
+- [x] Removed null linked-user values from driver creation payload construction while retaining organization scoping and existing validation.
+- [x] Typed inspection outcomes with the `InspectionOutcome` union and vehicle safety filters/updates with actual vehicle safety-state types.
+- [x] Backend build and lint pass with Mongoose 9.13.4 and MongoDB 7.9.1; memory-backed auth, cross-instance auth, transaction-failure, driver, user, security, body-parser, and schema suites pass.
+- [x] Upgraded the backend development dependency `mongodb-memory-server` from 11.5.0 to 12.0.0, retaining Mongoose 9.13.4 and the MongoDB 7.0.14 test binary; full and production audits report zero vulnerabilities and all memory-based suites pass.
+- [x] Normalized empty and null driver `linkedUserId` update values to an unlink operation using MongoDB `$unset`; added regressions for null, empty, valid, invalid, and cross-organization linked-user updates.
+- [ ] Live `test:users` remains guarded until `FI360_TEST_MONGODB_URI` is explicitly configured for a dedicated test database.

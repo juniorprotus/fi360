@@ -287,9 +287,12 @@ router.post("/", authorize("drivers", "create"), async (req: Request, res: Respo
       res.status(400).json({ success: false, message: "Linked account must be an active driver in your organization." });
       return;
     }
-    const createData = { ...parsed.data };
-    if (createData.linkedUserId === null) delete createData.linkedUserId;
-    const created = await Driver.create({ ...createData, organizationId: organizationId(req) });
+    const { linkedUserId, ...createData } = parsed.data;
+    const created = await Driver.create({
+      ...createData,
+      ...(linkedUserId ? { linkedUserId } : {}),
+      organizationId: organizationId(req),
+    });
     res.status(201).json({ success: true, data: created });
   } catch {
     res.status(500).json({ success: false, message: "Failed to create driver." });
@@ -326,16 +329,16 @@ router.patch("/:id", authorize("drivers", "update"), async (req: Request, res: R
       return;
     }
     const update = { ...parsed.data };
-    if (update.linkedUserId === null) delete update.linkedUserId;
+    if (update.linkedUserId === null || update.linkedUserId === "") delete update.linkedUserId;
     if (update.assignedVehicleId === null) delete update.assignedVehicleId;
     const updated = await Driver.findOneAndUpdate(
       { _id: req.params.id, organizationId: organizationId(req) },
       {
         $set: update,
-        ...((parsed.data.linkedUserId === null || parsed.data.assignedVehicleId === null)
+        ...((parsed.data.linkedUserId === null || parsed.data.linkedUserId === "" || parsed.data.assignedVehicleId === null)
           ? {
               $unset: {
-                ...(parsed.data.linkedUserId === null ? { linkedUserId: 1 } : {}),
+                ...(parsed.data.linkedUserId === null || parsed.data.linkedUserId === "" ? { linkedUserId: 1 } : {}),
                 ...(parsed.data.assignedVehicleId === null ? { assignedVehicleId: 1 } : {}),
               },
             }

@@ -15,7 +15,11 @@ export const DriverCreateSchema = z.object({
 }).strict();
 
 export const DriverUpdateSchema = DriverCreateSchema.partial()
-  .extend({ assignedVehicleId: z.string().min(1).nullable().optional() })
+  .extend({
+    assignedVehicleId: z.string().min(1).nullable().optional(),
+    linkedUserId: z.string().trim().nullable().optional()
+      .transform((value) => value === "" ? null : value),
+  })
   .strict();
 
 export type DriverCreateInput = z.infer<typeof DriverCreateSchema>;
