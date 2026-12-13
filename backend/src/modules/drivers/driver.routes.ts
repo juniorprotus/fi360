@@ -287,9 +287,12 @@ router.post("/", authorize("drivers", "create"), async (req: Request, res: Respo
       res.status(400).json({ success: false, message: "Linked account must be an active driver in your organization." });
       return;
     }
-    const createData = { ...parsed.data };
-    if (createData.linkedUserId === null) delete createData.linkedUserId;
-    const created = await Driver.create({ ...createData, organizationId: organizationId(req) });
+    const { linkedUserId, ...createData } = parsed.data;
+    const created = await Driver.create({
+      ...createData,
+      ...(linkedUserId ? { linkedUserId } : {}),
+      organizationId: organizationId(req),
+    });
     res.status(201).json({ success: true, data: created });
   } catch {
     res.status(500).json({ success: false, message: "Failed to create driver." });

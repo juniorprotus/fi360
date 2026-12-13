@@ -82,17 +82,12 @@ const UserSchema = new Schema<IUser>(
 );
 
 // Pre-save hook to hash password if modified
-UserSchema.pre<IUser>("save", async function (next) {
+UserSchema.pre<IUser>("save", async function () {
   if (!this.isModified("password") || !this.password) {
-    return next();
+    return;
   }
-  try {
-    const salt = await bcrypt.genSalt(12);
-    this.password = await bcrypt.hash(this.password, salt);
-    next();
-  } catch (err: unknown) {
-    next(err as Error);
-  }
+  const salt = await bcrypt.genSalt(12);
+  this.password = await bcrypt.hash(this.password, salt);
 });
 
 // Instance method to compare password

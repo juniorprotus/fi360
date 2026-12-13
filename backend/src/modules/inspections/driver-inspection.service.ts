@@ -2,8 +2,8 @@ import { createHash } from "crypto";
 import mongoose from "mongoose";
 import { z } from "zod";
 import { Driver } from "../drivers/driver.model";
-import { Vehicle } from "../vehicle/vehicle.model";
-import { Inspection } from "./inspection.model";
+import { IVehicle, Vehicle } from "../vehicle/vehicle.model";
+import { Inspection, InspectionOutcome } from "./inspection.model";
 import { getChecklistForVehicle } from "./inspection-checklist";
 
 export const DriverInspectionSubmissionSchema = z.object({
@@ -31,7 +31,7 @@ type AssignedVehicle = {
   plateNumber: string;
   type: string;
   status: string;
-  safetyState?: string;
+  safetyState?: NonNullable<IVehicle["safetyState"]>;
   telematicsData?: { odometerKm?: number };
 };
 
@@ -152,7 +152,7 @@ export async function submitDriverInspection(input: {
       };
     });
   const hasCritical = defects.some((defect) => defect.severity === "critical");
-  const outcome = defects.length > 0 ? "failed" : "passed";
+  const outcome: InspectionOutcome = defects.length > 0 ? "failed" : "passed";
   const inspectionId = new mongoose.Types.ObjectId();
   const reportNumber = `EDVIR-${inspectionId.toHexString().toUpperCase()}`;
   const inspectionData = {
@@ -212,16 +212,17 @@ async function applyVehicleSafetyState(input: {
   inspectionId: mongoose.Types.ObjectId;
   changedBy: mongoose.Types.ObjectId;
   actorName: string;
-  defects: Array<{ severity: string; status?: string }>;
+  defects: Array<{ severity: "minor" | "major" | "critical"; status?: "open" | "work_order_created" | "awaiting_verification" | "resolved" }>;
   odometerKm: number;
 }) {
   const unresolved = input.defects.filter(
     (defect) => !("status" in defect) || defect.status !== "resolved"
   );
   const critical = unresolved.some((defect) => defect.severity === "critical");
-  const target = critical ? "out_of_service" : unresolved.length > 0 ? "restricted" : undefined;
-  const setFields: Record<string, unknown> = {};
-  const baseUpdate: Record<string, unknown> = {
+  const target: NonNullable<IVehicle["safetyState"]> | undefined =
+    critical ? "out_of_service" : unresolved.length > 0 ? "restricted" : undefined;
+  const setFields: Partial<Pick<IVehicle, "safetyState">> = {};
+  const baseUpdate: mongoose.UpdateQuery<IVehicle> = {
     $max: { "telematicsData.odometerKm": input.odometerKm },
     $inc: { safetyVersion: 1 },
   };
@@ -241,7 +242,7 @@ async function applyVehicleSafetyState(input: {
       },
     };
   }
-  const query = {
+  const query: mongoose.QueryFilter<IVehicle> = {
     _id: input.vehicleId,
     organizationId: input.organizationId,
     ...(target === "restricted" ? { safetyState: { $nin: ["restricted", "out_of_service"] } } : {}),
