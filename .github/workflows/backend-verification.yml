@@ -1,0 +1,52 @@
+name: Backend verification
+
+on:
+  push:
+    branches:
+      - mvp/codebase-stabilisation
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Build and isolated authentication tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Compile backend
+        working-directory: backend
+        run: npm run build
+
+      - name: Run isolated authentication regression suite
+        working-directory: backend
+        env:
+          NODE_ENV: test
+        run: npm run test:auth:memory
+
+      - name: Run multi-instance session regression suite
+        working-directory: backend
+        env:
+          NODE_ENV: test
+        run: npm run test:auth:multi-instance:memory
