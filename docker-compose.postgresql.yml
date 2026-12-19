@@ -1,0 +1,25 @@
+services:
+  fi360-postgres:
+    image: postgres:16-alpine
+    container_name: fi360-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fi360_postgresql}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env.postgresql}
+      FI360_APP_USER: ${POSTGRES_APP_USER:-fi360_app}
+      FI360_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env.postgresql}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - fi360_postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  fi360_postgres_data:

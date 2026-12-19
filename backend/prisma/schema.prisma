@@ -1,0 +1,107 @@
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+}
+
+enum OrganizationStatus {
+  active
+  suspended
+  inactive
+}
+
+
+model Organization {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantCode        String             @unique @map("tenant_code")
+  name              String             @db.VarChar(100)
+  slug              String             @unique @db.VarChar(60)
+  organizationType  String?            @map("organization_type")
+  countryCode       String?            @map("country_code") @db.VarChar(2)
+  defaultCurrency   String             @map("default_currency") @db.VarChar(3)
+  reportingCurrency String?            @map("reporting_currency") @db.VarChar(3)
+  timezone          String?
+  status            OrganizationStatus @default(active)
+  contactEmail      String?            @map("contact_email")
+  phone             String?
+  address           String?
+  fleetSize         Int?               @map("fleet_size")
+  plan              String             @default("free")
+  enabledModules    String[]           @default([]) @map("enabled_modules")
+  apiKey            String?            @map("api_key")
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+
+  users       User[]
+  authSessions AuthSession[]
+  settings    OrganizationSetting[]
+
+  @@index([status])
+  @@index([plan])
+  @@map("organizations")
+}
+
+model User {
+  id                     String     @id @default(uuid()) @db.Uuid
+  email                  String     @unique
+  passwordHash           String     @map("password_hash")
+  name                   String
+  role                   String
+  organizationId         String     @map("organization_id") @db.Uuid
+  organizationName       String?    @map("organization_name")
+  status                 String     @default("active")
+  passwordResetTokenHash String?    @map("password_reset_token_hash")
+  passwordResetExpiresAt DateTime?  @map("password_reset_expires_at")
+  lastLoginAt            DateTime?  @map("last_login_at")
+  createdAt              DateTime   @default(now()) @map("created_at")
+  updatedAt              DateTime   @updatedAt @map("updated_at")
+
+  organization    Organization          @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  authSessions    AuthSession[]
+  updatedSettings OrganizationSetting[] @relation("OrganizationSettingUpdatedBy")
+
+  // Required as the target of composite tenant-safe foreign keys.
+  @@unique([id, organizationId])
+  @@index([organizationId, status])
+  @@map("users")
+}
+
+model AuthSession {
+  id             String    @id @default(uuid()) @db.Uuid
+  jti            String    @unique
+  userId         String    @map("user_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  expiresAt      DateTime  @map("expires_at")
+  revokedAt      DateTime? @map("revoked_at")
+
+  // A session's user and organisation must belong together.
+  user         User         @relation(fields: [userId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([userId, expiresAt, revokedAt])
+  @@index([organizationId])
+  @@map("auth_sessions")
+}
+
+model OrganizationSetting {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  settingKey     String   @map("setting_key")
+  settingValue   Json     @map("setting_value")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  updatedById    String?  @map("updated_by") @db.Uuid
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  // If an updater is supplied, that user must belong to this organisation.
+  updatedBy User? @relation("OrganizationSettingUpdatedBy", fields: [updatedById, organizationId], references: [id, organizationId], onDelete: Restrict)
+
+  @@unique([organizationId, settingKey])
+  @@index([settingKey])
+  @@map("organization_settings")
+}

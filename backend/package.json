@@ -20,7 +20,11 @@
     "test:schemas": "tsx src/scripts/test-schemas.ts",
     "test:users": "tsx src/scripts/test-users.ts",
     "test:users:memory": "tsx src/scripts/test-users-memory.ts",
-    "test:security:memory": "tsx src/scripts/test-security-memory.ts"
+    "test:security:memory": "tsx src/scripts/test-security-memory.ts",
+    "prisma:generate": "prisma generate --schema prisma/schema.prisma",
+    "prisma:migrate": "prisma migrate dev --schema prisma/schema.prisma",
+    "prisma:deploy": "prisma migrate deploy --schema prisma/schema.prisma",
+    "prisma:studio": "prisma studio --schema prisma/schema.prisma"
   },
   "keywords": [
     "fleet-management",
@@ -33,6 +37,7 @@
   "license": "ISC",
   "dependencies": {
     "@google/genai": "^2.27.0",
+    "@prisma/client": "6.19.1",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
@@ -55,6 +60,7 @@
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
-    "mongodb-memory-server": "^12.0.0"
+    "mongodb-memory-server": "^12.0.0",
+    "prisma": "6.19.1"
   }
 }
